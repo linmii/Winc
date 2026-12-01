@@ -63,7 +63,7 @@ fn test_app_with_script(text: &str, script: &str) -> (App, Temp, Action) {
             Selection::point(0),
             winc_core::EditKind::Other,
         ));
-    let mut app = App::new(editor, None, Bench::from_env(), Config::default());
+    let mut app = App::for_test(editor, Config::default());
     app.plugins.root = Some(root);
     keymap::plugins::install(Vec::new());
     app.reload_plugins();
@@ -91,12 +91,7 @@ fn imports_and_reloads_plugins_in_the_portable_or_user_directory() {
         let root = plugin_directory(Some(&config), portable.then_some(data.as_path())).unwrap();
         let expected = if portable { &temp.0 } else { &data }.join("plugins");
         let unused = if portable { &data } else { &temp.0 }.join("plugins");
-        let mut app = App::new(
-            Editor::default(),
-            None,
-            Bench::from_env(),
-            Config::default(),
-        );
+        let mut app = App::for_test(Editor::default(), Config::default());
         app.plugins.root = Some(root);
         keymap::plugins::install(Vec::new());
         app.import_plugin(source.clone());

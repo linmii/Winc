@@ -37,6 +37,7 @@ pub enum Action {
     ExportSettings,
     ImportSettings,
     ReleaseNotes,
+    RecentNotices,
     KeyboardShortcuts,
     RecordKeys,
 
@@ -85,12 +86,17 @@ pub enum Action {
     CloseWindow,
     CopyPath,
     CopyRelativePath,
+    /// 复制当前文件（焦点在文件树、搜索结果时为选中的那一项）的文件名。
+    CopyFileName,
+    /// 将文件树中选中的文件或目录复制为提示词。
+    CopyAsPrompt,
     CopyReference,
     CopyAbsoluteReference,
     RevealInFinder,
     CopyActivePath,
     CopyKeyPath,
     RevealActiveFile,
+    RevealActiveInTree,
     OpenInTerminal,
     Quit,
 
@@ -202,6 +208,11 @@ pub enum Action {
     /// 把 `\uXXXX` 转义换成字符，或把 ASCII 以外的字符写成转义；没有选区时转换整个文件。
     UnescapeUnicode,
     EscapeUnicode,
+    /// 美化 JSON：转换选区；没有选区时转换整个文件（文件是一个 JSON 值时），
+    /// 或光标所在行中包住光标的 JSON。
+    PrettyPrintJson,
+    /// 压缩 JSON，转换的范围同 [`Action::PrettyPrintJson`]。
+    MinifyJson,
     IndentUsingSpaces,
     IndentUsingTabs,
     ConvertIndentationToSpaces,
@@ -231,6 +242,10 @@ pub enum Action {
     Format,
     FormatSelection,
     Fix,
+    /// 把当前文档（有选区时是选中部分）与剪贴板中的文字比较。
+    CompareWithClipboard,
+    /// 把当前文档与磁盘上已保存的版本比较。
+    CompareWithSaved,
 
     Find,
     Replace,
@@ -269,6 +284,8 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     ResetZoom,
+    /// 进入或退出窗口全屏。
+    ToggleFullScreen,
     ThemeAuto,
     ThemeLight,
     ThemeDark,
@@ -318,12 +335,15 @@ pub enum Action {
     GitGoToParentCommit,
     /// 在只读标签中打开 Git 操作的输出。
     GitShowOutput,
+    /// 用设置的模型生成提交信息；正在生成时取消。
+    GitGenerateCommitMessage,
     /// 克隆仓库。
     GitClone,
     /// 在当前目录中初始化仓库。
     GitInit,
     /// 打开提交视图并展开位置选择器。
     GitSwitchRepository,
+    GitAddRepository,
     GitSwitchWorktree,
     GitNewWorktree,
     /// 展开分支选择器（提交视图里从分支行，否则从状态栏）。
@@ -365,6 +385,8 @@ pub enum Action {
     EnableTerminal,
     /// 运行当前选中的配置；运行中时重新运行。
     RunConfiguration,
+    /// 在终端中运行当前标签的文件（见 `App::run_active_file`）。
+    RunCurrentFile,
     /// 停止当前选中的配置。
     StopConfiguration,
     /// 打开运行配置文件。
@@ -377,12 +399,18 @@ pub enum Action {
     /// 把剪贴板粘贴到终端（见 `App::terminal_paste`）。
     TerminalPaste,
     NewTerminal,
+    /// 在当前编辑器窗格新建终端，不打开终端面板（见 `App::new_editor_terminal`）。
+    NewEditorTerminal,
     CloseTerminal,
     NextTerminal,
     PreviousTerminal,
     SplitTerminal,
     /// 终端：把正在看的标签移到正在用的一栏后面新加的一栏（见 `App::move_terminal_to_new_group`）。
     MoveTerminalToGroup,
+    /// 把当前终端标签移到编辑区，保留运行中的程序。
+    MoveTerminalToEditor,
+    /// 把编辑区中的终端标签移回终端面板。
+    MoveTerminalToPanel,
     NextTerminalPane,
     PreviousTerminalPane,
     FocusTerminal1,
@@ -495,6 +523,7 @@ impl Action {
             ExportSettings => t!("cmd-export-settings"),
             ImportSettings => t!("cmd-import-settings"),
             ReleaseNotes => t!("cmd-release-notes"),
+            RecentNotices => t!("cmd-recent-notices"),
             KeyboardShortcuts => t!("cmd-keyboard-shortcuts"),
             RecordKeys => t!("cmd-record-keys"),
             NewFile => t!("cmd-new-file"),
@@ -537,6 +566,8 @@ impl Action {
             CloseWindow => t!("cmd-close-window"),
             CopyPath => t!("cmd-copy-path"),
             CopyRelativePath => t!("cmd-copy-relative-path"),
+            CopyFileName => t!("cmd-copy-file-name"),
+            CopyAsPrompt => t!("menu-copy-as-prompt"),
             CopyReference => t!("cmd-copy-reference"),
             CopyAbsoluteReference => t!("cmd-copy-absolute-reference"),
             RevealInFinder => crate::system::reveal_label(),
@@ -550,6 +581,7 @@ impl Action {
                     t!("cmd-reveal-active-file-in-folder")
                 }
             }
+            RevealActiveInTree => t!("cmd-reveal-active-file-in-tree"),
             Quit => t!("cmd-quit"),
             Undo => t!("cmd-undo"),
             Redo => t!("cmd-redo"),
@@ -629,6 +661,8 @@ impl Action {
             TrimTrailingWhitespace => t!("cmd-trim-trailing-whitespace"),
             UnescapeUnicode => t!("cmd-unescape-unicode"),
             EscapeUnicode => t!("cmd-escape-unicode"),
+            PrettyPrintJson => t!("cmd-pretty-print-json"),
+            MinifyJson => t!("cmd-minify-json"),
             IndentUsingSpaces => t!("cmd-indent-using-spaces"),
             IndentUsingTabs => t!("cmd-indent-using-tabs"),
             ConvertIndentationToSpaces => t!("cmd-convert-indentation-to-spaces"),
@@ -658,6 +692,8 @@ impl Action {
             Format => t!("cmd-format"),
             FormatSelection => t!("cmd-format-selection"),
             Fix => t!("cmd-fix"),
+            CompareWithClipboard => t!("cmd-compare-with-clipboard"),
+            CompareWithSaved => t!("cmd-compare-with-saved"),
             Find => t!("cmd-find"),
             Replace => t!("cmd-replace"),
             FindNext => t!("cmd-find-next"),
@@ -693,6 +729,7 @@ impl Action {
             ZoomIn => t!("cmd-zoom-in"),
             ZoomOut => t!("cmd-zoom-out"),
             ResetZoom => t!("cmd-reset-zoom"),
+            ToggleFullScreen => t!("cmd-toggle-full-screen"),
             ThemeAuto => t!("cmd-theme-auto"),
             ThemeLight => t!("cmd-theme-light"),
             ThemeDark => t!("cmd-theme-dark"),
@@ -720,9 +757,11 @@ impl Action {
             GitGoToChildCommit => t!("cmd-git-go-to-child-commit"),
             GitGoToParentCommit => t!("cmd-git-go-to-parent-commit"),
             GitShowOutput => t!("cmd-git-show-output"),
+            GitGenerateCommitMessage => t!("cmd-git-generate-commit-message"),
             GitClone => t!("cmd-git-clone"),
             GitInit => t!("cmd-git-init"),
             GitSwitchRepository => t!("cmd-git-switch-repository"),
+            GitAddRepository => t!("cmd-git-add-repository"),
             GitSwitchWorktree => t!("cmd-git-switch-worktree"),
             GitNewWorktree => t!("cmd-git-new-worktree"),
             GitSwitchBranch => t!("cmd-git-switch-branch"),
@@ -747,6 +786,7 @@ impl Action {
             ToggleTerminalPanel => t!("cmd-toggle-terminal-panel"),
             EnableTerminal => t!("cmd-enable-terminal"),
             RunConfiguration => t!("cmd-run-configuration"),
+            RunCurrentFile => t!("cmd-run-current-file"),
             SendHttpRequest => t!("cmd-send-http-request"),
             StopConfiguration => t!("cmd-stop-configuration"),
             EditRunConfigurations => t!("cmd-edit-run-configurations"),
@@ -754,11 +794,14 @@ impl Action {
             TerminalCopy => t!("cmd-terminal-copy"),
             TerminalPaste => t!("cmd-terminal-paste"),
             NewTerminal => t!("cmd-new-terminal"),
+            NewEditorTerminal => t!("cmd-new-editor-terminal"),
             CloseTerminal => t!("cmd-close-terminal"),
             NextTerminal => t!("cmd-next-terminal"),
             PreviousTerminal => t!("cmd-previous-terminal"),
             SplitTerminal => t!("cmd-split-terminal"),
             MoveTerminalToGroup => t!("cmd-move-terminal-to-group"),
+            MoveTerminalToEditor => t!("cmd-move-terminal-to-editor"),
+            MoveTerminalToPanel => t!("cmd-move-terminal-to-panel"),
             NextTerminalPane => t!("cmd-next-terminal-pane"),
             PreviousTerminalPane => t!("cmd-previous-terminal-pane"),
             FocusTerminal1 => t!("cmd-terminal-1"),
@@ -812,6 +855,14 @@ impl Action {
             .or_else(|| super::plugins::from_id(id))
     }
 
+    /// 返回没有预设快捷键时，自定义绑定的生效范围。
+    pub(crate) fn unbound_scope(self) -> super::When {
+        match self {
+            Self::CopyAsPrompt => super::When::Tree,
+            _ => super::When::Global,
+        }
+    }
+
     /// 返回命令所属的分组。
     pub fn group(self) -> Group {
         use Action::*;
@@ -829,6 +880,7 @@ impl Action {
             | ExportSettings
             | ImportSettings
             | ReleaseNotes
+            | RecentNotices
             | KeyboardShortcuts
             | RecordKeys
             | InstallShellCommand
@@ -842,8 +894,10 @@ impl Action {
             | CloseAllTabs | ReopenClosed | NextTab | PreviousTab | FocusTab1 | FocusTab2
             | FocusTab3 | FocusTab4 | FocusTab5 | FocusTab6 | FocusTab7 | FocusTab8 | FocusTab9
             | SwitchTab | SwitchTabBack | CloseFolder | CloseWindow | CopyPath
-            | CopyRelativePath | RevealInFinder | CopyActivePath | CopyKeyPath
-            | RevealActiveFile | OpenInTerminal | Quit => Group::File,
+            | CopyRelativePath | CopyFileName | CopyAsPrompt | RevealInFinder | CopyActivePath
+            | CopyKeyPath | RevealActiveFile | RevealActiveInTree | OpenInTerminal | Quit => {
+                Group::File
+            }
             NewWindow | OpenRecent | CopyReference | CopyAbsoluteReference => Group::File,
             Undo
             | Redo
@@ -923,6 +977,8 @@ impl Action {
             | TrimTrailingWhitespace
             | UnescapeUnicode
             | EscapeUnicode
+            | PrettyPrintJson
+            | MinifyJson
             | IndentUsingSpaces
             | IndentUsingTabs
             | ConvertIndentationToSpaces
@@ -952,7 +1008,9 @@ impl Action {
             | Format
             | FormatSelection
             | Fix
-            | Plugin(_) => Group::Edit,
+            | Plugin(_)
+            | CompareWithClipboard
+            | CompareWithSaved => Group::Edit,
             Find | Replace | FindNext | FindPrevious | HighlightWord | ClearWordHighlights
             | ReplaceOne | ReplaceAll | SelectAllMatches | ToggleCase | ToggleWord
             | ToggleRegex | FilterLines | FindInFiles | OpenSearchDialog | ReplaceInFiles
@@ -973,6 +1031,7 @@ impl Action {
             | ZoomIn
             | ZoomOut
             | ResetZoom
+            | ToggleFullScreen
             | ThemeAuto
             | ThemeLight
             | ThemeDark
@@ -1003,9 +1062,11 @@ impl Action {
             | GitGoToChildCommit
             | GitGoToParentCommit
             | GitShowOutput
+            | GitGenerateCommitMessage
             | GitClone
             | GitInit
             | GitSwitchRepository
+            | GitAddRepository
             | GitSwitchWorktree
             | GitNewWorktree
             | GitSwitchBranch
@@ -1030,6 +1091,7 @@ impl Action {
             | ToggleTerminalPanel
             | EnableTerminal
             | RunConfiguration
+            | RunCurrentFile
             | StopConfiguration
             | EditRunConfigurations
             | SendHttpRequest
@@ -1037,11 +1099,14 @@ impl Action {
             | TerminalCopy
             | TerminalPaste
             | NewTerminal
+            | NewEditorTerminal
             | CloseTerminal
             | NextTerminal
             | PreviousTerminal
             | SplitTerminal
             | MoveTerminalToGroup
+            | MoveTerminalToEditor
+            | MoveTerminalToPanel
             | NextTerminalPane
             | PreviousTerminalPane
             | FocusTerminal1
@@ -1119,10 +1184,9 @@ impl Action {
 
     /// 光标在差异标签右侧时，是否把命令交给右侧对应的源文档执行。
     ///
-    /// 「编辑」分组的命令默认都交给右侧，新加的编辑命令在差异里也能直接用；另外加上保存和「选中全部
-    /// 匹配」。等同于方向键、删除键的命令照真的按键处理，不在此列。排除的还有不改动文字、只作用于编
-    /// 辑器视图或文件设置的命令：滚到中间、折叠与书签只对普通编辑器的视图有意义；缩进方式、缩进
-    /// 转换、检测缩进、换行符和语言模式改的是整份文件的设置，不在差异里执行。
+    /// 「编辑」分组的命令默认交给右侧，另加保存和「选中全部匹配」。不交的有：等同于方向键、删除键
+    /// 的命令（照真的按键处理），只作用于视图的滚到中间、折叠与书签，改整份文件设置的缩进、换行符
+    /// 和语言模式命令，以及另开差异的比较命令。
     pub fn edits_in_diff(self) -> bool {
         use Action::*;
         match self {
@@ -1154,6 +1218,8 @@ impl Action {
             | DetectIndentation
             | ChangeEndOfLine
             | ChangeLanguageMode
+            | CompareWithClipboard
+            | CompareWithSaved
             | CursorLeft
             | CursorRight
             | CursorUp
@@ -1215,9 +1281,11 @@ impl Action {
             | Action::GitGoToChildCommit
             | Action::GitGoToParentCommit
             | Action::GitShowOutput
+            | Action::GitGenerateCommitMessage
             | Action::GitClone
             | Action::GitInit
             | Action::GitSwitchRepository
+            | Action::GitAddRepository
             | Action::GitSwitchWorktree
             | Action::GitNewWorktree
             | Action::GitSwitchBranch
@@ -1241,17 +1309,21 @@ impl Action {
             Action::ToggleTerminal
             | Action::ToggleTerminalPanel
             | Action::RunConfiguration
+            | Action::RunCurrentFile
             | Action::StopConfiguration
             | Action::EditRunConfigurations
             | Action::ClearTerminal
             | Action::TerminalCopy
             | Action::TerminalPaste
             | Action::NewTerminal
+            | Action::NewEditorTerminal
             | Action::CloseTerminal
             | Action::NextTerminal
             | Action::PreviousTerminal
             | Action::SplitTerminal
             | Action::MoveTerminalToGroup
+            | Action::MoveTerminalToEditor
+            | Action::MoveTerminalToPanel
             | Action::NextTerminalPane
             | Action::PreviousTerminalPane
             | Action::FocusTerminal1
@@ -1323,6 +1395,7 @@ impl Action {
                 | ReplaceAllInFiles
                 | NextResult
                 | PreviousResult
+                | CopyAsPrompt
                 | RenameFile
                 | DeleteFile
                 | DeleteFilePermanently

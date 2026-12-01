@@ -432,6 +432,29 @@ fn files_cut_in_one_window_are_moved_when_pasted_in_another() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 经符号链接打开的目录：按真实路径找同一个目录、其中的文件（包括尚不存在的），都找到该窗口。
+#[cfg(unix)]
+#[test]
+fn a_window_opened_through_a_link_is_found_by_the_real_path() {
+    let (mut winc, a, b, dir) = two_windows("windows-link");
+    let link = dir.with_file_name("windows-link-alias");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    winc.app(b).open_path(&link);
+    winc.settle_for_test();
+    assert_eq!(winc.app(b).editor.root(), Some(link.as_path()));
+    let shared = std::rc::Rc::clone(&winc.app(a).link.shared);
+    assert_eq!(shared.window_with(&dir, None), Some(b));
+    assert_eq!(shared.window_with(&link, None), Some(b));
+    assert_eq!(
+        shared.window_containing(&dir.join("new/deeper.txt")),
+        Some(b)
+    );
+    assert_eq!(shared.window_containing(&link.join("src/main.rs")), Some(a));
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn files_go_to_the_innermost_window_that_contains_them() {
     let (mut winc, a, b, dir) = two_windows("windows-containing");
@@ -462,6 +485,7 @@ fn other_windows_are_remembered_at_quit_and_reopened_at_launch() {
         config_path: None,
         state_path: Some(state_path.clone()),
         backup_root: None,
+        themes: Arc::new(Themes::built_in()),
     };
     let mut winc = Winc::new(None, Some(template.clone()));
     let a = winc.add_detached(app_with(&first, false));
@@ -685,6 +709,53 @@ fn a_drawn_title_bar_has_window_buttons_and_resize_edges() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 全屏时应用绘制的标题栏不显示窗口按钮，标签栏占到右端；四边不再改变窗口大小。退出全屏后
+/// 恢复原样。
+#[test]
+fn a_full_screen_window_has_no_window_buttons_or_resize_edges() {
+    let (mut winc, a, _, dir) = two_windows("windows-full-screen");
+    let app = winc.app(a);
+    app.window.controls = true;
+    app.relayout();
+    paint(app);
+    let (controls, tabs) = (app.layout.controls, app.layout.tabs);
+    let window = app.layout.window;
+    assert!(controls.w > 0.0);
+    assert!(matches!(
+        app.hover_at(1.0, window.h / 2.0),
+        Hover::ResizeEdge(_)
+    ));
+
+    app.window.fullscreen = true;
+    app.relayout();
+    paint(app);
+    assert_eq!(app.layout.controls, Rect::default());
+    assert!(
+        app.layout.tabs.right() > tabs.right(),
+        "标签栏占用窗口按钮让出的位置"
+    );
+    for (x, y) in [
+        (1.0, window.h / 2.0),
+        (window.w - 1.0, window.h / 2.0),
+        (window.w / 2.0, 1.0),
+        (window.w / 2.0, window.h - 1.0),
+    ] {
+        assert!(!matches!(app.hover_at(x, y), Hover::ResizeEdge(_)));
+    }
+    let center = (controls.x + controls.w / 2.0, controls.y + controls.h / 2.0);
+    assert!(!matches!(
+        app.hover_at(center.0, center.1),
+        Hover::WindowControl(_)
+    ));
+
+    app.window.fullscreen = false;
+    app.relayout();
+    paint(app);
+    assert_eq!(app.layout.controls, controls);
+    assert_eq!(app.layout.tabs, tabs);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 「使用系统标题栏」（macOS 以外的平台）：开关马上生效，顶栏右端的窗口按钮随之去掉或回来。
 #[cfg(not(target_os = "macos"))]
 #[test]
@@ -711,7 +782,7 @@ fn the_title_bar_setting_applies_at_once() {
 fn windows_share_one_background_layer() {
     let (mut winc, a, b, dir) = two_windows("windows-wallpaper");
     let image = dir.join("bg.png");
-    let red = winc_render::Image {
+    let red = cpui_render::Snapshot {
         pixels: vec![0xffff_0000; 64 * 48],
         width: 64,
         height: 48,

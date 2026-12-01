@@ -64,8 +64,11 @@ The workflow also supports `workflow_dispatch`; GitHub's manual-run button requi
 workflow file on the repository's default branch. The mirror branches do not carry this custom
 workflow, so use the push trigger while the default branch is `dev` or `main`.
 
-For local packaging, build the Windows programs and Linux helpers as in the workflow, fetch
-the pinned console host, then run (PowerShell 7):
+For local packaging, build the Windows programs, WSL watcher and all six remote servers as in
+the workflow. Run `cargo xtask server` on Windows to build the Linux and Windows servers, and
+`cargo xtask server darwin` on macOS for the two macOS servers. Copy the macOS outputs into
+`target/remote-server/` on Windows; the workflow transfers them from its macOS job automatically.
+Fetch the pinned console host, then run (PowerShell 7):
 
 ```powershell
 ./release/windows/package.ps1 -Phase portable
@@ -202,8 +205,10 @@ v1.2.3 --out target/winc-arch-v1.2.3` on an Arch machine with the signing key an
 
 On x86_64 Arch Linux or an Arch-based distribution (CachyOS, EndeavourOS, Omarchy and others that
 set `ID_LIKE=arch` or ship `/etc/arch-release`), download and run the installer to configure the
-signed repository and install Winc. The installer runs a full system upgrade and prompts for
-confirmation.
+signed repository and install Winc. The installer places the repository ahead of the others in
+`/etc/pacman.conf`, because pacman takes a package from the first repository that has it and Arch's
+`extra` repository also ships winc; running it again moves an existing entry there. It then runs a
+full system upgrade and prompts for confirmation.
 
 ```bash
 curl --proto '=https' --tlsv1.2 -fL -o install-arch.sh \
