@@ -79,6 +79,150 @@ fn text(app: &App) -> String {
         .unwrap()
 }
 
+fn open_disk_document(app: &mut App, dir: &Temp, original: &str) -> PathBuf {
+    let path = dir.0.join("large.txt");
+    std::fs::write(&path, original).unwrap();
+    let doc = app.editor.active_mut().unwrap();
+    *doc = winc_editor::Document::open(doc.id, path.clone()).unwrap();
+    assert!(doc.is_large());
+    path
+}
+
+#[test]
+fn large_file_plugins_transform_save_and_undo_in_one_step() {
+    let line = "繁體漢字".repeat(64) + "\n";
+    let original = line.repeat(winc_editor::LARGE_FILE as usize / line.len() + 1);
+    let expected = original.replace('體', "体");
+    for selected in [false, true] {
+        let (mut app, dir, action) = test_app_with_script("", r#"text.replace("體", "体"); text"#);
+        let path = open_disk_document(&mut app, &dir, &original);
+        if selected {
+            let doc = app.editor.active_mut().unwrap();
+            doc.set_selections(vec![Selection::new(0, doc.text().end_pos())], 0);
+        }
+        let selections = app.editor.active().unwrap().selections();
+        assert!(app.run_action(action));
+        assert!(app.notices.top().is_none());
+        assert!(text(&app) == expected);
+        assert!(app.editor.active().unwrap().is_large());
+        // 保存后仍使用磁盘分段存储，撤销需要恢复之前的全部原文和选区。
+        app.editor.active_mut().unwrap().save().unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap() == expected);
+        app.run(Command::Undo);
+        assert!(text(&app) == original);
+        assert_eq!(app.editor.active().unwrap().selections(), selections);
+        app.run(Command::Redo);
+        assert!(text(&app) == expected);
+    }
+}
+
+#[test]
+fn large_file_plugin_limit_counts_selected_ranges_instead_of_the_whole_file() {
+    let line = "繁體漢字".repeat(64) + "\n";
+    let count = winc_plugin::MAX_TEXT_BYTES / line.len() + 1;
+    let original = line.repeat(count);
+    let (mut app, dir, action) = test_app_with_script("", r#"text.replace("體", "体"); text"#);
+    open_disk_document(&mut app, &dir, &original);
+    assert!(app.run_action(action));
+    assert_eq!(
+        app.notices.top().unwrap().text,
+        t!(
+            "plugin-input-text-limit",
+            bytes = original.len(),
+            limit = winc_plugin::MAX_TEXT_BYTES / (1024 * 1024)
+        )
+    );
+    assert!(!app.editor.active().unwrap().is_dirty());
+
+    // 文件超过 64 MiB，仍能转换位于首尾的两个小选区；空的主光标不计入文本大小。
+    let tail = (count - 1) * line.chars().count() + 1;
+    let doc = app.editor.active_mut().unwrap();
+    doc.set_selections(
+        vec![
+            Selection::new(1, 2),
+            Selection::new(tail, tail + 1),
+            Selection::point(doc.text().end_pos()),
+        ],
+        2,
+    );
+    let selections = doc.selections();
+    assert!(app.run_action(action));
+    let doc = app.editor.active().unwrap();
+    assert!(doc.is_large());
+    assert_eq!(doc.text_range(0, 2).unwrap(), "繁体");
+    assert_eq!(doc.text_range(tail, tail + 1).unwrap(), "体");
+    app.run(Command::Undo);
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.text_range(0, 2).unwrap(), "繁體");
+    assert_eq!(doc.text_range(tail, tail + 1).unwrap(), "體");
+    assert_eq!(doc.selections(), selections);
+}
+
+#[test]
+fn large_file_plugin_results_are_rejected_after_edits_reload_or_locking() {
+    let line = "繁體漢字".repeat(64) + "\n";
+    let original = line.repeat(winc_editor::LARGE_FILE as usize / line.len() + 1);
+    for invalidation in ["edit", "reload", "lock", "disk"] {
+        let (mut app, dir, _action) = test_app("");
+        let path = open_disk_document(&mut app, &dir, &original);
+        let doc = app.editor.active().unwrap();
+        let token = Arc::new(AtomicBool::new(false));
+        let sent = plugin_source(doc).unwrap();
+        app.plugins.running = Some(Pending {
+            document: doc.id,
+            revision: doc.revision,
+            sent: sent.clone(),
+            cancel: token.clone(),
+            title: "Test".into(),
+        });
+        let doc = app.editor.active_mut().unwrap();
+        match invalidation {
+            "edit" => {
+                doc.selection = Selection::point(doc.text().end_pos());
+                doc.execute(Command::Insert("新增".into()), 10, 4);
+            }
+            "reload" => {
+                std::fs::write(&path, "磁盘的新内容\n").unwrap();
+                doc.sync_with_disk().unwrap();
+            }
+            "lock" => doc.set_locked(true),
+            "disk" => {
+                std::fs::write(&path, "外部修改\n").unwrap();
+                // 文件在索引后被截短：读取任务也必须拒绝，而不是把残缺文本交给脚本。
+                assert!(plugin_input(&sent, 0..2).is_err());
+            }
+            _ => unreachable!(),
+        }
+        let revision = doc.revision;
+        let dirty = doc.is_dirty();
+        app.plugins
+            .channel
+            .0
+            .send(Outcome::Edited(
+                token,
+                Ok(vec![Change {
+                    start: 1,
+                    removed: "體".into(),
+                    inserted: "体".into(),
+                }]),
+            ))
+            .unwrap();
+        app.poll_plugins();
+        let doc = app.editor.active().unwrap();
+        assert_eq!(doc.revision, revision);
+        assert_eq!(doc.is_dirty(), dirty);
+        assert_eq!(
+            app.notices.top().unwrap().text,
+            t!("plugin-document-changed")
+        );
+        if invalidation == "reload" {
+            assert_eq!(text(&app), "磁盘的新内容\n");
+        } else if invalidation != "disk" {
+            assert_eq!(doc.text_range(0, 2).unwrap(), "繁體");
+        }
+    }
+}
+
 #[test]
 fn imports_and_reloads_plugins_in_the_portable_or_user_directory() {
     for portable in [true, false] {
@@ -385,7 +529,8 @@ fn readonly_and_stale_results_do_not_change_text() {
     let token = Arc::new(AtomicBool::new(false));
     app.plugins.running = Some(Pending {
         document: doc.id,
-        sent: doc.format_source().unwrap(),
+        revision: doc.revision,
+        sent: plugin_source(doc).unwrap(),
         cancel: token.clone(),
         title: "Test".into(),
     });

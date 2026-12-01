@@ -16,6 +16,13 @@ pub(crate) type Resources = Arc<BTreeMap<String, ImmutableString>>;
 /// Count decoded text, rather than the source file's size in its original encoding.
 pub const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 
+/// Time budget for an operation, including all its selections (5 seconds plus 3 per input MiB).
+/// Large text still runs with a finite deadline; cancellation is checked at VM checkpoints.
+pub fn execution_timeout(bytes: usize) -> Duration {
+    let mib = bytes.min(MAX_TEXT_BYTES).div_ceil(1024 * 1024) as u64;
+    Duration::from_secs(5 + 3 * mib)
+}
+
 /// Immutable invocation data. Positions and document identities stay in the application.
 #[derive(Debug, Clone)]
 pub struct Input {
@@ -27,9 +34,11 @@ pub struct Input {
     pub command: String,
 }
 
-fn engine(cancel: Arc<AtomicBool>, resources: Resources) -> Engine {
+fn engine(cancel: Arc<AtomicBool>, resources: Resources, bytes: usize) -> Engine {
     let mut engine = Engine::new();
-    engine.set_max_operations(5_000_000);
+    // Dictionary initialization needs a baseline; per-character scripts need budget that grows
+    // with the input. Clamp both budgets even when this function is used without input validation.
+    engine.set_max_operations(5_000_000 + 64 * bytes.min(MAX_TEXT_BYTES) as u64);
     engine.set_max_call_levels(32);
     engine.set_max_expr_depths(64, 32);
     engine.set_max_string_size(MAX_TEXT_BYTES);
@@ -41,6 +50,7 @@ fn engine(cancel: Arc<AtomicBool>, resources: Resources) -> Engine {
     engine.on_print(|_| {});
     engine.on_debug(|_, _, _| {});
     let started = Instant::now();
+    let timeout = execution_timeout(bytes);
     // Resources are validated UTF-8 snapshots. Scripts never read arbitrary filesystem paths.
     engine.register_fn(
         "read_resource",
@@ -52,14 +62,19 @@ fn engine(cancel: Arc<AtomicBool>, resources: Resources) -> Engine {
         },
     );
     engine.on_progress(move |_| {
-        (cancel.load(Ordering::Relaxed) || started.elapsed() > Duration::from_secs(5))
-            .then(|| Dynamic::from("Plugin cancelled or timed out"))
+        if cancel.load(Ordering::Relaxed) {
+            Some(Dynamic::from("Plugin cancelled"))
+        } else if started.elapsed() > timeout {
+            Some(Dynamic::from("Plugin timed out"))
+        } else {
+            None
+        }
     });
     engine
 }
 
 pub(crate) fn compile(source: &str) -> Result<Program<'static>, Error> {
-    let engine = engine(Arc::default(), Arc::default());
+    let engine = engine(Arc::default(), Arc::default(), 0);
     // Avoid constant-folding user expressions during loading; runtime limits govern execution.
     let mut engine = engine;
     engine.set_optimization_level(rhai::OptimizationLevel::None);
@@ -100,11 +115,12 @@ pub(crate) fn execute(
         settings.insert(key.into(), value);
     }
     let mut scope = Scope::new();
+    let bytes = input.text.len();
     scope.push("text", input.text);
     scope.push_constant("line_ending", input.line_ending);
     scope.push_constant("command", input.command);
     scope.push_constant("options", settings);
-    let engine = engine(cancel, resources);
+    let engine = engine(cancel, resources, bytes);
     let value = Vm::new(&engine)
         .eval_with_scope(&mut scope, program)
         .map_err(|e| Error(e.to_string()))?;

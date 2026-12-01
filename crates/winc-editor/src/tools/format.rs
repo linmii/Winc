@@ -1149,6 +1149,25 @@ impl Document {
         if self.text.rope() != Some(sent) || self.readonly_reason().is_some() {
             return None;
         }
+        self.apply_transformed(self.revision, changes, top)
+    }
+
+    /// 应用后台文本转换，保留所有选区、滚动位置和单步撤销；也支持磁盘分段存储的大文件。
+    ///
+    /// `revision` 必须是启动转换时的文档版本（不是撤销历史版本）。读取、重新加载或编辑使版本
+    /// 变化，以及原始大文件被外部改写时，都丢弃结果，避免旧偏移覆盖新内容。
+    pub fn apply_transformed(
+        &mut self,
+        revision: u64,
+        changes: Vec<Change>,
+        top: usize,
+    ) -> Option<usize> {
+        if self.revision != revision
+            || self.readonly_reason().is_some()
+            || matches!(&self.text, Content::Large(large) if large.original_changed())
+        {
+            return None;
+        }
         if changes.is_empty() {
             return Some(top);
         }

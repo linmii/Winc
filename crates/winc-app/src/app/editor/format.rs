@@ -865,6 +865,15 @@ impl App {
         sent: &Rope,
         changes: Vec<Change>,
     ) -> bool {
+        self.apply_background_edit(id, |doc, top| doc.apply_formatted(sent, changes, top))
+    }
+
+    /// 格式化和插件共享选区、滚动与重绘逻辑，各自校验启动任务时的文档状态。
+    pub(in crate::app) fn apply_background_edit(
+        &mut self,
+        id: DocumentId,
+        apply: impl FnOnce(&mut winc_editor::Document, usize) -> Option<usize>,
+    ) -> bool {
         let visible = self.visible_lines() as f64;
         let Some(doc) = self.editor.document_mut(id) else {
             return false;
@@ -875,7 +884,7 @@ impl App {
         let caret_row = doc.row_at(doc.selection.head) as f64;
         let on_screen = caret_row >= scroll.floor() && caret_row < scroll + visible;
         let top = doc.text().line_start(doc.line_of_row(scroll as usize));
-        let Some(top) = doc.apply_formatted(sent, changes, top) else {
+        let Some(top) = apply(doc, top) else {
             return false;
         };
 
