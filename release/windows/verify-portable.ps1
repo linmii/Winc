@@ -1,5 +1,6 @@
 param(
-    [Parameter(Mandatory)][string]$Archive
+    [Parameter(Mandatory)][string]$Archive,
+    [switch]$SkipMacosServers
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -17,6 +18,7 @@ try {
         'winc-server-Darwin-arm64', 'winc-server-Darwin-x86_64',
         'winc-server-Windows-x86_64', 'winc-server-Windows-aarch64', 'bin/winc', 'bin/winc.cmd',
         'data/README.txt', 'LICENSE', 'NOTICE', 'winc.ico')
+    if ($SkipMacosServers) { $required = @($required | Where-Object { $_ -notlike 'winc-server-Darwin-*' }) }
     # Exact membership excludes bundled plugins, installer markers, user state and compiler output.
     foreach ($name in $required) {
         if (-not $files.ContainsKey($name) -or $files[$name].Length -eq 0) { throw "missing or empty: $name" }
@@ -53,15 +55,18 @@ try {
             $bytes[4] -ne 2 -or $bytes[5] -ne 1 -or
             [BitConverter]::ToUInt16($bytes, 18) -ne $pair[1]) { throw "wrong Linux binary: $($pair[0])" }
     }
-    foreach ($pair in @(@('winc-server-Darwin-arm64', 0x0100000c), @('winc-server-Darwin-x86_64', 0x01000007))) {
-        $bytes = Read-EntryBytes $pair[0]
-        if ($bytes.Length -lt 32 -or [BitConverter]::ToUInt32($bytes, 0) -ne 0xfeedfacfUL -or
-            [BitConverter]::ToUInt32($bytes, 4) -ne $pair[1]) { throw "wrong macOS binary: $($pair[0])" }
+    if (-not $SkipMacosServers) {
+        foreach ($pair in @(@('winc-server-Darwin-arm64', 0x0100000c), @('winc-server-Darwin-x86_64', 0x01000007))) {
+            $bytes = Read-EntryBytes $pair[0]
+            if ($bytes.Length -lt 32 -or [BitConverter]::ToUInt32($bytes, 0) -ne 0xfeedfacfUL -or
+                [BitConverter]::ToUInt32($bytes, 4) -ne $pair[1]) { throw "wrong macOS binary: $($pair[0])" }
+        }
     }
     if (([Text.Encoding]::UTF8.GetString((Read-EntryBytes 'bin/winc'))).Contains("`r")) {
         throw 'WSL launcher must use LF line endings'
     }
-    Write-Host "Verified $($files.Count) portable files, Windows x64 and all six remote servers."
+    $serverCount = @($required | Where-Object { $_ -like 'winc-server-*' }).Count
+    Write-Host "Verified $($files.Count) portable files, Windows x64 and $serverCount remote servers."
 } finally {
     $zip.Dispose()
 }

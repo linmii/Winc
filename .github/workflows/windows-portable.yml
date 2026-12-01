@@ -14,32 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  macos-servers:
-    runs-on: macos-26
-    timeout-minutes: 30
-    env:
-      CARGO_INCREMENTAL: 0
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-      - uses: ./.github/actions/build-setup
-        with:
-          target: aarch64-apple-darwin
-          source-sha: ${{ github.sha }}
-      # Upstream now bundles macOS servers too; linking them requires Apple's SDK.
-      - name: Compile macOS remote servers
-        run: cargo xtask server darwin
-      - uses: actions/upload-artifact@v7
-        with:
-          name: portable-macos-servers
-          path: target/remote-server/winc-server-Darwin-*
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 1
-
   portable:
-    needs: macos-servers
     runs-on: windows-2022
     timeout-minutes: 45
     env:
@@ -64,23 +39,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile remote servers and WSL watcher
         run: |
-          cargo xtask server
+          cargo xtask server linux windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = 'rust-lld'
           cargo build --release --locked --target x86_64-unknown-linux-musl -p winc-watch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Fetch pinned console host
         run: ./release/windows/conpty.ps1 -Destination "target/$env:TARGET/release"
-      - uses: actions/download-artifact@v8
-        with:
-          name: portable-macos-servers
-          path: target/remote-server
+      # This custom portable build includes only servers that can be built on Windows.
       - name: Package and verify portable ZIP
         run: |
-          ./release/windows/package.ps1 -Phase portable -Target $env:TARGET
+          ./release/windows/package.ps1 -Phase portable -Target $env:TARGET -SkipMacosServers
           $version = (Get-Content VERSION -Raw).Trim()
           $zip = "target/$env:TARGET/release/bundle/portable/Winc-$version-windows-x64-portable.zip"
-          ./release/windows/verify-portable.ps1 -Archive $zip
+          ./release/windows/verify-portable.ps1 -Archive $zip -SkipMacosServers
           New-Item -ItemType Directory -Force release/out | Out-Null
           $name = "Winc-$version-windows-x64-portable.zip"
           Copy-Item -LiteralPath $zip -Destination "release/out/$name"
