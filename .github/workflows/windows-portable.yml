@@ -1,6 +1,6 @@
 name: Windows portable (custom)
 
-# Build branches with plugins; dev and main stay exact mirrors of upstream.
+# Build custom branches; dev and main stay exact mirrors of upstream.
 on:
   push:
     branches: [codex/dev, codex/main]
@@ -14,7 +14,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  macos-servers:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+      - uses: ./.github/actions/build-setup
+        with:
+          target: aarch64-apple-darwin
+          source-sha: ${{ github.sha }}
+      # Upstream now bundles macOS servers too; linking them requires Apple's SDK.
+      - name: Compile macOS remote servers
+        run: cargo xtask server darwin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: portable-macos-servers
+          path: target/remote-server/winc-server-Darwin-*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
   portable:
+    needs: macos-servers
     runs-on: windows-2022
     timeout-minutes: 45
     env:
@@ -46,14 +71,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Fetch pinned console host
         run: ./release/windows/conpty.ps1 -Destination "target/$env:TARGET/release"
+      - uses: actions/download-artifact@v8
+        with:
+          name: portable-macos-servers
+          path: target/remote-server
       - name: Package and verify portable ZIP
         run: |
-          ./release/windows/package.ps1 -Phase portable -Target $env:TARGET -IncludePlugins
+          ./release/windows/package.ps1 -Phase portable -Target $env:TARGET
           $version = (Get-Content VERSION -Raw).Trim()
           $zip = "target/$env:TARGET/release/bundle/portable/Winc-$version-windows-x64-portable.zip"
-          ./release/windows/verify-portable.ps1 -Archive $zip -IncludePlugins
+          ./release/windows/verify-portable.ps1 -Archive $zip
           New-Item -ItemType Directory -Force release/out | Out-Null
-          $name = "Winc-$version-windows-x64-portable-plugins.zip"
+          $name = "Winc-$version-windows-x64-portable.zip"
           Copy-Item -LiteralPath $zip -Destination "release/out/$name"
           $hash = (Get-FileHash "release/out/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $name" | Set-Content -Encoding utf8NoBOM release/out/SHA256SUMS

@@ -2,6 +2,7 @@
 
 workspace-open-folder-first = Open a folder first
 workspace-no-open-file = No file is open
+workspace-file-outside-folders = The current file isn’t in the open folders
 workspace-list-separator = { ", " }
 workspace-quoted-name = “{ $name }”
 
@@ -113,6 +114,7 @@ workspace-search-include = Include
 workspace-search-include-example = e.g. src, *.rs
 workspace-search-exclude = Exclude
 workspace-search-include-ignored = Search Ignored Files (excluded by .gitignore and similar rules)
+workspace-search-open-only = Search Only in Open Files (including untitled documents)
 workspace-search-exclude-example = e.g. *.min.js, docs
 workspace-search-searching = Searching…
 workspace-search-scope-project = In Project
@@ -120,6 +122,7 @@ workspace-search-scope-directory = Directory
 workspace-search-dock-button = Show at Bottom
 workspace-search-dock-tab = Search
 workspace-search-empty = Type to find in files
+workspace-search-no-folder = Open a folder to find in files
 workspace-search-hint-select = Select
 workspace-search-hint-open = Open
 workspace-search-summary = { $total ->
@@ -139,6 +142,7 @@ workspace-search-summary-searching = { $total ->
 workspace-search-no-results = No results found
 workspace-search-no-results-hint = Try different keywords, or adjust the match options and filters
 workspace-search-no-results-hint-ignored = Try other keywords or match options. Ignored files aren’t searched; turn them on next to Exclude.
+workspace-search-no-results-hint-open = Try other keywords or match options. Only open files are searched; turn this off next to Include.
 workspace-search-remote-failed = The search on the remote host didn’t finish
 workspace-search-remote-failed-hint = The results are incomplete; search again
 workspace-search-not-utf8 = Not UTF-8 encoded; can’t replace
@@ -282,6 +286,7 @@ workspace-remote-installing = Installing the server program on { $host }…
 workspace-remote-starting = Starting the server program on { $host }…
 workspace-remote-canceled = Connection canceled
 workspace-remote-failed = Couldn’t connect to { $host }: { $error }
+workspace-remote-not-project = “{ $name }” isn’t a folder or project file
 workspace-remote-no-server = the installation is missing the remote server program; reinstall Winc
 workspace-remote-unsupported-system = the host’s system ({ $system }) is not supported
 workspace-remote-disabled = Couldn’t open: the SSH Remote module is turned off
@@ -307,6 +312,10 @@ workspace-tag-hint = From { $commit } · { common-key-enter } Create
 workspace-picker-languages = { $count ->
         [one] { $count } language
        *[other] { $count } languages
+    }
+workspace-picker-notices = { $count ->
+        [one] { $count } notice
+       *[other] { $count } notices
     }
 workspace-picker-commands = { $count ->
         [one] { $count } command
@@ -336,12 +345,15 @@ workspace-picker-no-matching-files = No matching files. Ignored files are listed
 workspace-picker-recently-opened = Recently opened
 workspace-picker-no-matching-commands = No matching commands
 workspace-picker-no-matching-languages = No matching languages
+workspace-picker-no-notices = No notices yet
+workspace-picker-no-matching-notices = No matching notices
 workspace-picker-recently-used = Recently used
 workspace-picker-symbols-too-large = File too large to list symbols
 workspace-picker-no-symbols = No symbols found in this file
 workspace-picker-no-matching-symbols = No matching symbols
 workspace-picker-folders-placeholder = Search by name or path…
 workspace-picker-languages-placeholder = Select a language…
+workspace-picker-notices-placeholder = Filter notices…
 workspace-picker-folders-new-window = { $platform ->
     [macos] ⌥↩
    *[other] Alt+Enter
@@ -364,6 +376,7 @@ workspace-tip-commit-menu = More commit options
 workspace-tip-git-log = Git log
 workspace-tip-git-refresh = Refresh
 workspace-tip-more-actions = More actions
+workspace-tip-missed-notices = Missed notices
 workspace-tip-show-as-tree = Show as Tree
 workspace-tip-show-as-list = Show as List
 workspace-tip-previous-conflict = Previous conflict
@@ -473,6 +486,7 @@ workspace-recent-project-tag = Project
 workspace-recent-project = { $name } (Project)
 workspace-project-file-opened = “{ $name }” is a project file
 workspace-notice-open-project = Open Project
+workspace-notice-trust-repository = Trust Repository…
 workspace-title-unsaved = { $name } (Unsaved)
 workspace-project-read-failed = Couldn’t open project “{ $name }”: { $error }
 workspace-project-invalid = “{ $name }” isn’t a valid project file
@@ -540,6 +554,16 @@ workspace-reopen-tab-none = No closed tabs to reopen
 workspace-notice-show-output = Show Output
 workspace-notice-install = How to Install
 workspace-notice-open-settings = Open Settings
+workspace-notices-copied = Copied the notice text
+workspace-notices-just-now = Just now
+workspace-notices-minutes-ago = { $count ->
+        [one] { $count } minute ago
+       *[other] { $count } minutes ago
+    }
+workspace-notices-hours-ago = { $count ->
+        [one] { $count } hour ago
+       *[other] { $count } hours ago
+    }
 workspace-format-output-title = Formatter Output
 workspace-font-missing-key = Couldn’t use the configured fonts { $fonts }; using the default font instead (press { $key } to open Settings)
 workspace-font-missing = Couldn’t use the configured fonts { $fonts }; using the default font instead

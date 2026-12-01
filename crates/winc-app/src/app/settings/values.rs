@@ -3,6 +3,15 @@
 use super::*;
 
 impl App {
+    /// 返回「光标样式」设置项 `setting` 当前的选择：终端页的取终端设置，其余取编辑器设置。
+    pub(in crate::app) fn cursor_style_of(&self, setting: Setting) -> winc_config::CursorStyle {
+        if setting == Setting::TerminalCursorStyle {
+            self.terminal_cursor_style()
+        } else {
+            self.config.cursor_style.unwrap_or_default()
+        }
+    }
+
     /// 返回点击后弹出菜单的设置项 `setting` 显示的文字，以及是否写成淡色（没有选择时）。
     pub(crate) fn choice_text(&self, setting: Setting) -> (String, bool) {
         if setting == Setting::Language {
@@ -14,6 +23,9 @@ impl App {
         } else if setting == Setting::AutoSave {
             let choice = self.config.auto_save.unwrap_or_default();
             (crate::layout::auto_save_label(choice).to_owned(), false)
+        } else if matches!(setting, Setting::CursorStyle | Setting::TerminalCursorStyle) {
+            let choice = self.cursor_style_of(setting);
+            (crate::layout::cursor_style_label(choice).to_owned(), false)
         } else if setting == Setting::SmoothCaret {
             let choice = self.config.smooth_caret_movement.unwrap_or_default();
             (crate::layout::smooth_caret_label(choice).to_owned(), false)
@@ -26,9 +38,21 @@ impl App {
         } else if setting == Setting::GitOpenWorktree {
             let choice = self.config.git_open_worktree.unwrap_or_default();
             (crate::layout::open_worktree_label(choice).to_owned(), false)
+        } else if setting == Setting::GitLogPlacement {
+            let choice = self.config.git_log_placement.unwrap_or_default();
+            (crate::layout::log_placement_label(choice).to_owned(), false)
         } else if setting == Setting::GitPullMode {
             let choice = self.config.git_pull.unwrap_or_default();
             (crate::layout::pull_mode_label(choice).to_owned(), false)
+        } else if setting == Setting::AiProtocol {
+            (
+                self.config
+                    .ai_protocol
+                    .unwrap_or_default()
+                    .name()
+                    .to_owned(),
+                false,
+            )
         } else if setting == Setting::VimClipboard {
             let choice = self.config.vim_clipboard.unwrap_or_default();
             (crate::layout::vim_clipboard_label(choice).to_owned(), false)
@@ -45,6 +69,11 @@ impl App {
                 None => crate::app::MenuCommand::UsePlainText.label(),
             };
             (name.to_owned(), false)
+        } else if setting == Setting::SplitPreviewPosition {
+            let text = crate::layout::split_preview_position_label(
+                self.config.split_preview_left == Some(true),
+            );
+            (text.to_owned(), false)
         } else if setting == Setting::TextWidth {
             let choice = self.config.markdown_text_width.unwrap_or_default();
             (crate::layout::text_width_label(choice).to_owned(), false)
@@ -76,6 +105,9 @@ impl App {
                 t!("settings-terminal-tab-position-top")
             };
             (text.to_owned(), false)
+        } else if setting == Setting::TerminalRightClick {
+            let choice = self.config.terminal_right_click.unwrap_or_default();
+            (crate::layout::right_click_label(choice).to_owned(), false)
         } else if setting == Setting::TerminalOptionAsMeta {
             let choice = (self.config.option_as_meta).unwrap_or(winc_config::OptionAsMeta::Left);
             (
@@ -108,10 +140,12 @@ impl App {
 
     /// 重新找出取值与默认不同的设置项（`SettingsState::changed`）：写在配置文件里，并且去掉
     /// 这一项后取值会变的。
+    /// 默认值随主题变化的关键字斜体例外：任何显式覆盖都允许恢复跟随主题。
     pub(in crate::app) fn refresh_changed_settings(&mut self) {
         let modules = crate::layout::Modules {
             git: true,
             terminal: true,
+            remote: true,
         };
         let mut changed = Vec::new();
         for setting in Setting::all(&self.settings.listed, modules) {
@@ -124,7 +158,8 @@ impl App {
             let written = std::mem::replace(&mut self.config, plain);
             let default = self.setting_shown(setting);
             self.config = written;
-            if now != default {
+            // 关键字斜体的默认值随主题变化；显式设置即使与当前主题一致，也应能恢复跟随主题。
+            if now != default || setting == Setting::KeywordItalic {
                 changed.push(setting);
             }
         }

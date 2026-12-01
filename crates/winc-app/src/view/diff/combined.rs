@@ -7,7 +7,7 @@
 use super::*;
 use crate::app::git::combined::{Body, CombinedHit, SECTION_ROW, Section};
 use crate::view::workspace::sidebar::git_color;
-use winc_render::Stroke;
+use cpui_render::{Font, Stroke};
 
 /// 段与段之间斜线纹的线距（逻辑像素，取自调参）：够疏，不显得杂乱。
 const HATCH: f32 = 6.0;
@@ -25,7 +25,8 @@ const NAME_MIN: f32 = 120.0;
 /// 绘制第 `index` 个文档（「未提交的更改」标签）。
 pub(in crate::view) fn draw_combined(app: &mut App, frame: &mut Frame<'_>, index: usize) {
     let parts = app.combined_parts();
-    let p = app.palette;
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
     let lh = app.fonts.line_height;
     let scroll = app.editor.documents[index].scroll_line.max(0.0);
     let starts = app.combined_starts();
@@ -91,7 +92,7 @@ pub(in crate::view) fn draw_combined(app: &mut App, frame: &mut Frame<'_>, index
     if count == 0 {
         let row = Rect::new(parts.body.x, parts.body.y + 24.0, parts.body.w, lh);
         let text = t!("git-combined-empty");
-        let w = frame.measure(FontKind::Ui, app.fonts.ui, text);
+        let w = frame.measure(Font::ui(app.fonts.ui), text);
         let x = row.x + (row.w - w) / 2.0;
         ui_text(frame, app, x, row, text, p.text_muted, parts.body);
     }
@@ -124,7 +125,7 @@ fn draw_section_body(
     if !hovered {
         app.pointer.hover = Hover::None;
     }
-    let parts = diff_parts(app.layout.editor, &view, app.metrics.cell);
+    let parts = app.diff_parts(&view);
     let doc = &app.editor.documents[index];
     let visible = f64::from(parts.body.h / app.fonts.line_height);
     let pos = doc.scroll_line.max(0.0);
@@ -137,8 +138,19 @@ fn draw_section_body(
     };
     let rows = visible_rows(scroll.rows[RIGHT], parts.body.h, app.fonts.line_height);
     let mut edit = edit_state(app, &view, new_lines(&view, rows));
-    // 查找的匹配是按各段接成的快照算的位置，不在这一段的文字里标；当前匹配是这一段的选区。
-    edit.searched = None;
+    if app.layout.search.h > 0.0 {
+        edit.searched = app.combined_search_start(section);
+        if let Some((side, base)) = edit.searched
+            && let Some(selection) = view.read_selection
+            && selection.side == side
+            && app.bars.search.current_match()
+                == Some((base + selection.range.0, base + selection.range.1))
+        {
+            edit.read = None;
+        }
+    } else {
+        edit.searched = None;
+    }
     let id = app.editor.documents[index].id;
     let key = app
         .combined_tab()
@@ -159,6 +171,7 @@ fn draw_section_body(
         let blame = |side| crate::app::git::blame::BlameKey::Section(id, key, side);
         blame::draw(app, frame, (blame, &view), &parts, &drawn, hits);
     }
+    hits.extend(split::hit(&parts));
     app.pointer.hover = hover;
     app.editor.documents[index].diff = Some(view);
 }
@@ -178,7 +191,7 @@ fn draw_section_header(
     let Some(section) = app.combined_tab().and_then(|t| t.sections.get(i)) else {
         return;
     };
-    let p = app.palette;
+    let p = &*app.palette;
     // 不吸顶时上面是与上一段之间的间隔；第一段的间隔在滚动范围之上，看不见，不画。
     let rect = if pinned {
         rect
@@ -197,14 +210,14 @@ fn draw_section_header(
     let active = hovered(CombinedHit::Header(i))
         || hovered(CombinedHit::OpenFile(i))
         || hovered(CombinedHit::OpenDiff(i));
-    frame.rect(clip, p.editor_bg);
+    frame.surface(clip, p.editor_bg);
     if active {
         frame.rect(clip, p.hover);
     }
     // 吸顶时下面一条分隔线，与下面滚动的内容分开。
     if pinned {
         let line = Rect::new(rect.x, rect.bottom() - 1.0, rect.w, 1.0);
-        frame.rect_clipped(line, p.separator, 0.0, clip);
+        frame.rect_clipped(line, 0.0, p.separator, clip);
     }
 
     let cy = icon_center_y(app, rect, app.fonts.ui);
@@ -238,7 +251,7 @@ fn draw_section_header(
     let room = (right - x - NAME_MIN).max(0.0);
     for (text, color) in &texts {
         let text = ellipsize(frame, text, small, room);
-        right -= frame.measure(FontKind::Ui, small, &text);
+        right -= frame.measure(Font::ui(small), &text);
         ui_text_small(frame, app, right, rect, &text, *color, clip);
         right -= STAT_GAP;
     }
@@ -275,23 +288,28 @@ fn draw_section_header(
 
 /// 绘制工具栏：文件数和总的增删行数，右端的按钮与差异标签的标题栏相同。
 fn draw_toolbar(app: &App, frame: &mut Frame<'_>, bar: Rect, hits: &mut Vec<(Rect, CombinedHit)>) {
-    let p = app.palette;
-    frame.rect(bar, p.editor_bg);
+    let p = &*app.palette;
+    frame.surface(bar, p.editor_bg);
     frame.rect(
         Rect::new(bar.x, bar.bottom() - 1.0, bar.w, 1.0),
         p.separator,
     );
     // 右端自右向左，与差异标签的标题栏相同：合并差异视图（开着）、单栏与并排、折叠未更改的
-    // 行、下一处、上一处。
+    // 行、下一处、上一处。显示提交时没有合并差异视图的开关：该开关只用于未提交的更改。
     let y = bar.y + (bar.h - BUTTON) / 2.0;
     let mut right = bar.right() - 10.0;
-    for hit in [
+    let commit = app.combined_commit();
+    let buttons = [
         CombinedHit::View,
         CombinedHit::Layout,
         CombinedHit::Collapse,
         CombinedHit::Next,
         CombinedHit::Previous,
-    ] {
+    ];
+    for hit in buttons
+        .into_iter()
+        .filter(|&hit| hit != CombinedHit::View || commit.is_none())
+    {
         let rect = Rect::new(right - BUTTON, y, BUTTON, BUTTON);
         right = rect.x - 2.0;
         let hovered = app.pointer.hover == Hover::Combined(hit);
@@ -317,9 +335,12 @@ fn draw_toolbar(app: &App, frame: &mut Frame<'_>, bar: Rect, hits: &mut Vec<(Rec
         .iter()
         .filter_map(Section::stats)
         .fold((0, 0), |(a, r), (x, y)| (a + x, r + y));
-    // 标签上已经写着「未提交的更改」，这里只写文件数和增删行数（为 0 的不写），与段头的箭头
-    // 左对齐。
-    let files = t!("git-combined-files", count = sections.len());
+    // 标签上已经写着「未提交的更改」或提交，这里只写文件数和增删行数（为 0 的不写），与段头的
+    // 箭头左对齐。
+    let files = match commit {
+        Some(commit) if commit.loading => t!("git-log-details-loading-files").to_owned(),
+        _ => t!("git-combined-files", count = sections.len()),
+    };
     let mut x = ui_text(frame, app, bar.x + 10.0, bar, &files, p.text, bar) + 10.0;
     let counts = [
         (added, format!("+{added}"), p.git_added),
@@ -345,7 +366,7 @@ fn draw_combined_scrollbar(
     let content = editor_content_height(total, track.h, app.fonts.line_height);
     let ruler = Ruler::new(track, total);
     let header = app.combined_header_rows();
-    let p = app.palette;
+    let p = &*app.palette;
     for (i, section) in app
         .combined_tab()
         .map_or(&[][..], |t| &t.sections[..])
@@ -382,7 +403,7 @@ fn draw_gap(frame: &mut Frame<'_>, p: &Palette, gap: Rect, clip: Rect) {
     if clip.h <= 0.0 {
         return;
     }
-    frame.rect(clip, p.editor_bg);
+    frame.surface(clip, p.editor_bg);
     let scale = frame.scale();
     let snap = |v: f32| (v * scale).round() / scale;
     let (top, bottom) = (snap(gap.y), snap(gap.bottom()));
@@ -396,6 +417,6 @@ fn draw_gap(frame: &mut Frame<'_>, p: &Palette, gap: Rect, clip: Rect) {
         x += HATCH;
     }
     for y in [gap.y, gap.bottom() - 1.0] {
-        frame.rect_clipped(Rect::new(gap.x, y, gap.w, 1.0), p.separator, 0.0, clip);
+        frame.rect_clipped(Rect::new(gap.x, y, gap.w, 1.0), 0.0, p.separator, clip);
     }
 }

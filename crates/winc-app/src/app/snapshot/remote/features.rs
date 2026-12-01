@@ -1,10 +1,10 @@
-//! 远端工作区中不经文件树的各项功能的测试：快速打开、全局搜索、跳转定义、查找引用、复制路径。
+//! 远端工作区中各项功能的测试：快速打开、全局搜索、跳转定义、查找引用、复制路径、比较文件。
 
 use std::os::unix::ffi::OsStrExt;
 
 use super::*;
 
-/// 远端工作区中不经文件树的各项功能：快速打开、全局搜索、跳转定义、查找引用、复制路径、
+/// 远端工作区中的各项功能：快速打开、全局搜索、跳转定义、查找引用、复制路径、比较文件、
 /// 外部修改后的重读和打开不存在的文件。由
 /// [`super::a_folder_on_a_connected_host_opens_as_the_workspace`] 调用，原因同
 /// [`super::folders_on_a_remote_host_are_not_taken_for_files`]。
@@ -19,6 +19,18 @@ pub(super) fn features_work_in_a_remote_workspace() {
     let mut app = blank_app(false);
     app.config.remote_enabled = Some(true);
     app.open_folder(&root);
+
+    // 复制目录时由远端按忽略规则列出，直接选中的文件仍可复制。
+    std::fs::write(dir.join(".gitignore"), "*.o\n").unwrap();
+    std::fs::write(dir.join("src/generated.o"), "generated").unwrap();
+    let folder = root.join("src");
+    app.copy_as_prompt(vec![folder.clone()]);
+    let text = app.clipboard_text().unwrap();
+    assert!(text.contains("File: src/main.rs\n"));
+    assert!(!text.contains("generated.o"));
+    app.copy_as_prompt(vec![folder.join("generated.o")]);
+    let text = app.clipboard_text().unwrap();
+    assert!(text.starts_with("File: src/generated.o\n"));
 
     // 快速打开：文件表在后台线程上经连接列出。测试中没有事件循环，这里显式在后台建立。
     app.overlays.picker.index = winc_editor::FileIndex::spawn(&root, || {});
@@ -116,6 +128,34 @@ pub(super) fn features_work_in_a_remote_workspace() {
     app.copy_reference(false);
     assert_eq!(app.clipboard_text(), Some(format!("{remote}:1-2")));
     app.editor.workspace = inside;
+
+    // 回归：比较远端的两个文件时界面线程不读取文件，读取在后台经连接进行。
+    let (main, config) = (root.join("src/main.rs"), root.join("src/config.rs"));
+    app.compare_files(&main, &config);
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.title.as_deref(), Some("main.rs ↔ config.rs"));
+    let view = doc.diff.as_deref().unwrap();
+    assert_eq!(
+        (&*view.old.title, &*view.new.title),
+        ("src/main.rs", "src/config.rs")
+    );
+    assert!(!view.is_identical());
+    let tabs = app.editor.documents.len();
+    app.compare_files(&main, &main);
+    assert_eq!(app.editor.documents.len(), tabs);
+    let message = app.status.message.as_deref();
+    assert_eq!(message, Some("「main.rs」与「main.rs」相同"));
+    // 命令行上的 `--diff` 同样在后台读取；内容相同时照样打开标签，另作提示。
+    app.status.message = None;
+    app.open_diffs(&[crate::cli::Diff {
+        left: main.clone(),
+        right: main.clone(),
+    }]);
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.title.as_deref(), Some("main.rs ↔ main.rs"));
+    assert!(doc.diff.as_deref().unwrap().is_identical());
+    let message = app.status.message.as_deref();
+    assert_eq!(message, Some("「main.rs」与「main.rs」相同"));
 
     // 其他程序修改了已打开的文件：窗口重新获得焦点时重读。
     app.open_path(&root.join("src/config.rs"));

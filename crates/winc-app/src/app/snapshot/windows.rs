@@ -254,6 +254,79 @@ fn dropped_on_the_dock_icon_open_in_the_window_that_has_them_or_the_current_one(
     let _ = std::fs::remove_dir_all(&other);
 }
 
+#[test]
+fn externally_opened_files_go_to_the_rightmost_tab_without_losing_edits() {
+    let dir = sample_folder("windows-external-tab-order");
+    let first = dir.join("a.txt");
+    let second = dir.join("short.rs");
+    let third = dir.join("Cargo.toml");
+    let mut app = app_with(&first, false);
+    app.run(Command::Insert("未保存 ".into()));
+    let id = app.editor.active().unwrap().id;
+    let contents = app
+        .editor
+        .active()
+        .unwrap()
+        .text()
+        .rope()
+        .unwrap()
+        .to_string();
+    app.open_path(&second);
+    let target = |path: &Path| crate::cli::Target {
+        path: path.to_path_buf(),
+        line: None,
+        col: None,
+    };
+    let names = |app: &App| {
+        app.editor
+            .tabs()
+            .iter()
+            .map(|doc| doc.name().into_owned())
+            .collect::<Vec<_>>()
+    };
+
+    // 新文件追加到最右侧，原本的当前标签可以在任意位置。
+    app.activate_tab(0);
+    app.open_files(&[target(&third)]);
+    assert_eq!(names(&app), ["a.txt", "short.rs", "Cargo.toml"]);
+    assert_eq!(app.editor.active, Some(2));
+
+    // 已打开的文件移到末尾；沿用原文档和未保存的内容，不重新读盘。
+    app.open_files(&[target(&first)]);
+    assert_eq!(names(&app), ["short.rs", "Cargo.toml", "a.txt"]);
+    assert_eq!(app.editor.active, Some(2));
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.id, id);
+    assert!(doc.is_dirty());
+    assert_eq!(doc.text().rope().unwrap().to_string(), contents);
+
+    // 多选文件按传入顺序放到末尾，重复打开不会增加标签。
+    app.open_files(&[target(&second), target(&third)]);
+    assert_eq!(names(&app), ["a.txt", "short.rs", "Cargo.toml"]);
+    assert_eq!(app.editor.active, Some(2));
+    app.open_files(&[target(&third)]);
+    assert_eq!(names(&app), ["a.txt", "short.rs", "Cargo.toml"]);
+
+    // 标签栏溢出时，重复打开当前文件也会随标签的新位置滚到右端。
+    for i in 0..12 {
+        let path = dir.join(format!("long-external-tab-name-{i}.txt"));
+        std::fs::write(&path, "text\n").unwrap();
+        app.open_path(&path);
+    }
+    app.activate_tab(0);
+    paint(&mut app);
+    assert_eq!(app.tabs.revealed, Some(id));
+    assert!(app.tabs.content > app.tabs.view.w);
+    let scroll = app.tabs.scroll;
+    app.open_files(&[target(&first)]);
+    paint(&mut app);
+    assert_eq!(app.editor.active, Some(app.editor.tab_count() - 1));
+    assert_eq!(app.editor.active().unwrap().id, id);
+    assert!(app.tabs.scroll > scroll);
+    drop(app);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// 本机的文件不交给远端主机的窗口：交给最近成为当前窗口的本机窗口，没有本机窗口时新建窗口。
 #[cfg(unix)]
 #[test]
@@ -359,6 +432,29 @@ fn files_cut_in_one_window_are_moved_when_pasted_in_another() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 经符号链接打开的目录：按真实路径找同一个目录、其中的文件（包括尚不存在的），都找到该窗口。
+#[cfg(unix)]
+#[test]
+fn a_window_opened_through_a_link_is_found_by_the_real_path() {
+    let (mut winc, a, b, dir) = two_windows("windows-link");
+    let link = dir.with_file_name("windows-link-alias");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    winc.app(b).open_path(&link);
+    winc.settle_for_test();
+    assert_eq!(winc.app(b).editor.root(), Some(link.as_path()));
+    let shared = std::rc::Rc::clone(&winc.app(a).link.shared);
+    assert_eq!(shared.window_with(&dir, None), Some(b));
+    assert_eq!(shared.window_with(&link, None), Some(b));
+    assert_eq!(
+        shared.window_containing(&dir.join("new/deeper.txt")),
+        Some(b)
+    );
+    assert_eq!(shared.window_containing(&link.join("src/main.rs")), Some(a));
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn files_go_to_the_innermost_window_that_contains_them() {
     let (mut winc, a, b, dir) = two_windows("windows-containing");
@@ -389,6 +485,7 @@ fn other_windows_are_remembered_at_quit_and_reopened_at_launch() {
         config_path: None,
         state_path: Some(state_path.clone()),
         backup_root: None,
+        themes: Arc::new(Themes::built_in()),
     };
     let mut winc = Winc::new(None, Some(template.clone()));
     let a = winc.add_detached(app_with(&first, false));
@@ -612,6 +709,53 @@ fn a_drawn_title_bar_has_window_buttons_and_resize_edges() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 全屏时应用绘制的标题栏不显示窗口按钮，标签栏占到右端；四边不再改变窗口大小。退出全屏后
+/// 恢复原样。
+#[test]
+fn a_full_screen_window_has_no_window_buttons_or_resize_edges() {
+    let (mut winc, a, _, dir) = two_windows("windows-full-screen");
+    let app = winc.app(a);
+    app.window.controls = true;
+    app.relayout();
+    paint(app);
+    let (controls, tabs) = (app.layout.controls, app.layout.tabs);
+    let window = app.layout.window;
+    assert!(controls.w > 0.0);
+    assert!(matches!(
+        app.hover_at(1.0, window.h / 2.0),
+        Hover::ResizeEdge(_)
+    ));
+
+    app.window.fullscreen = true;
+    app.relayout();
+    paint(app);
+    assert_eq!(app.layout.controls, Rect::default());
+    assert!(
+        app.layout.tabs.right() > tabs.right(),
+        "标签栏占用窗口按钮让出的位置"
+    );
+    for (x, y) in [
+        (1.0, window.h / 2.0),
+        (window.w - 1.0, window.h / 2.0),
+        (window.w / 2.0, 1.0),
+        (window.w / 2.0, window.h - 1.0),
+    ] {
+        assert!(!matches!(app.hover_at(x, y), Hover::ResizeEdge(_)));
+    }
+    let center = (controls.x + controls.w / 2.0, controls.y + controls.h / 2.0);
+    assert!(!matches!(
+        app.hover_at(center.0, center.1),
+        Hover::WindowControl(_)
+    ));
+
+    app.window.fullscreen = false;
+    app.relayout();
+    paint(app);
+    assert_eq!(app.layout.controls, controls);
+    assert_eq!(app.layout.tabs, tabs);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 「使用系统标题栏」（macOS 以外的平台）：开关马上生效，顶栏右端的窗口按钮随之去掉或回来。
 #[cfg(not(target_os = "macos"))]
 #[test]
@@ -638,7 +782,7 @@ fn the_title_bar_setting_applies_at_once() {
 fn windows_share_one_background_layer() {
     let (mut winc, a, b, dir) = two_windows("windows-wallpaper");
     let image = dir.join("bg.png");
-    let red = winc_render::Image {
+    let red = cpui_render::Snapshot {
         pixels: vec![0xffff_0000; 64 * 48],
         width: 64,
         height: 48,

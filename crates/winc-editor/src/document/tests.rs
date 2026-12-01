@@ -138,6 +138,87 @@ fn rejects_binary_and_marks_invalid_utf8_readonly() {
 }
 
 #[test]
+fn binary_and_lossy_text_can_be_unlocked_edited_and_saved() {
+    let dir = scratch("unlock-text");
+    let mut damaged = "中文中文中文中文中文".as_bytes().to_vec();
+    damaged.push(0xff);
+    for (name, bytes, encoding) in [
+        ("binary.bin", vec![0, 0xff, b'a'], Encoding::Binary),
+        ("damaged.txt", damaged, Encoding::Lossy),
+    ] {
+        let path = dir.join(name);
+        fs::write(&path, &bytes).unwrap();
+        let mut doc = Document::open_binary(DocumentId(1), path.clone()).unwrap();
+        assert_eq!(doc.encoding, encoding);
+        assert!(doc.can_lock() && doc.readonly_reason().is_some());
+        let shown = doc.text_range(0, usize::MAX).unwrap();
+
+        // 加载标签时恢复用户锁标记不能自动解除编码保护。
+        doc.set_locked(false);
+        doc.execute(Command::Insert("blocked".into()), 10, 4);
+        assert_eq!(doc.text_range(0, usize::MAX).unwrap(), shown);
+        assert_eq!(
+            doc.save().unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+
+        doc.set_read_only(false);
+        assert!(doc.readonly_reason().is_none());
+        assert_eq!(doc.encoding, Encoding::Utf8);
+        assert!(!doc.is_dirty());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+
+        doc.execute(Command::Insert("edited: ".into()), 10, 4);
+        let edited = format!("edited: {shown}");
+        assert_eq!(doc.text_range(0, usize::MAX).unwrap(), edited);
+        doc.execute(Command::Undo, 10, 4);
+        assert_eq!(doc.text_range(0, usize::MAX).unwrap(), shown);
+        doc.execute(Command::Redo, 10, 4);
+
+        // 再次上锁阻止编辑，但已有的修改仍然可以按 UTF-8 保存。
+        doc.set_read_only(true);
+        doc.execute(Command::Insert("blocked".into()), 10, 4);
+        assert_eq!(doc.text_range(0, usize::MAX).unwrap(), edited);
+        doc.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+        assert!(!doc.is_dirty());
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn unlocking_text_keeps_other_readonly_documents_protected() {
+    let dir = scratch("unlock-protected");
+    let path = dir.join("binary.bin");
+    fs::write(&path, [0, 0xff, b'a']).unwrap();
+    let mut preview = Document::open_binary(DocumentId(1), path.clone()).unwrap();
+    preview.set_language("image.svg");
+    assert!(preview.set_preview_mode(PreviewMode::Preview));
+    let mut large = Document::from_content(
+        DocumentId(2),
+        Content::Large(Box::new(
+            large::LargeText::open(fs::File::open(&path).unwrap()).unwrap(),
+        )),
+    );
+    large.encoding = Encoding::Binary;
+    large.readonly = true;
+    for mut doc in [
+        preview,
+        large,
+        Document::pending(DocumentId(3), path.clone()),
+        Document::open_any(DocumentId(4), path),
+        Document::output(DocumentId(5), "Output", "read only"),
+    ] {
+        assert!(!doc.can_lock());
+        let encoding = doc.encoding;
+        doc.set_read_only(false);
+        assert!(doc.readonly_reason().is_some());
+        assert_eq!(doc.encoding, encoding);
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn other_encodings_open_edit_and_save_back() {
     let dir = scratch("encodings");
 
@@ -674,12 +755,12 @@ fn large_files_edit_save_and_undo() {
     let mut search = crate::Search::default();
     search.query = "STATUS".into();
     // 查找按 8 ms 的时间片分段进行，机器繁忙（例如并行运行测试）时一次调用可能无法完成搜索；
-    // 反复调用直到搜索完成或结果达到上限，使断言不依赖机器当时的负载。
+    // 反复调用直到搜索完成，使断言不依赖机器当时的负载。
     search.update(&doc);
     while !search.is_complete() {
         search.update(&doc);
     }
-    assert!(search.is_truncated());
+    assert!(search.exceeds_match_limit());
     let (start, end) = search.matches()[1];
     assert_eq!(doc.text().pos_to_line_col(start), (1, 3));
     assert_eq!(doc.text_range(start, end).unwrap(), "status");
@@ -792,6 +873,28 @@ fn aligned_columns_follow_edits_without_drifting() {
     }
 }
 
+/// 关闭按列对齐后按原文排布，可以自动换行；分隔符仍按第一行判断（分号多于逗号时按分号）。
+#[test]
+fn columns_can_be_shown_as_written_and_then_wrap() {
+    let mut d = Document::from_text(DocumentId(1), "a;b;c,d\nlonger value;x;y\n");
+    d.set_language("a.csv");
+    assert_eq!(d.delimiter(), Some(';'));
+    assert!(d.columns(4).is_some());
+    assert!(!d.ensure_wrap(Some(8), 4), "按列对齐时不换行");
+
+    d.set_align_columns(false);
+    assert!(d.columns(4).is_none());
+    assert_eq!(d.delimiter(), Some(';'), "仍按列着色");
+    assert!(d.ensure_wrap(Some(8), 4));
+
+    d.set_align_columns(true);
+    assert!(d.columns(4).is_some());
+    assert!(!d.ensure_wrap(Some(8), 4));
+
+    d.set_language("a.txt");
+    assert_eq!(d.delimiter(), None);
+}
+
 #[test]
 fn sticky_scopes_keep_their_memo_across_edits_far_below() {
     let mut text = String::from("class A:\n    def f(self):\n");
@@ -835,11 +938,15 @@ fn unchanged_lines_are_only_known_across_plain_edits() {
     }
     assert_eq!(d.unchanged_lines_since(start), 1);
     assert_eq!(d.unchanged_lines_since(d.revision - 1), 2);
+    // 第 1 行的开头是第 2 个字符；之后在第 2 行输入，开头未变的字符仍按最靠前的一处计算。
+    assert_eq!(d.unchanged_chars_since(start), 2);
+    assert_eq!(d.unchanged_chars_since(d.revision), usize::MAX);
     // 切换语言同样使版本号递增，但不属于编辑，无法确定哪些行未改变。
     let before = d.revision;
     d.set_language("a.py");
     assert_eq!(d.unchanged_lines_since(before), 0);
     assert_eq!(d.unchanged_lines_since(start), 0);
+    assert_eq!(d.unchanged_chars_since(start), 0);
 }
 
 #[test]
@@ -1242,10 +1349,7 @@ fn far_lines_get_an_approximate_highlight_state_before_the_exact_one() {
     let line = 20_005;
     assert_eq!(doc.highlight_state(line, 10), None);
     let approx = doc.approx_highlight_state(line);
-    assert!(
-        matches!(approx, LineState::BlockComment { .. }),
-        "{approx:?}"
-    );
+    assert!(approx.is_quoted(), "{approx:?}");
     // 精确的状态推算完成后与近似状态一致。
     assert_eq!(doc.highlight_state(line, usize::MAX), Some(approx));
 }

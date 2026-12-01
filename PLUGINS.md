@@ -8,7 +8,7 @@
 1. 编译并运行本分支的 Winc，例如 `rtk cargo run -- --new-instance`。
    `--new-instance` 避免把启动请求交给已经运行的旧版 Winc。
 2. 打开命令面板，搜索“插件”。
-3. 执行“插件：导入目录”，选择 `examples/plugins/remove-duplicate-lines`；也可以使用
+3. 执行“插件：导入目录”，选择 Winc-plugin 仓库中的 `plugins/remove-duplicate-lines`；也可以使用
    “插件：导入插件包或清单”，选择该目录中的 `plugin.json` 或 ZIP。
 4. 打开文本文件，选择需要处理的内容，在命令面板搜索“去除重复行”并执行。
 5. 使用撤销可以一次还原此次操作；重做同样有效。
@@ -28,9 +28,19 @@
 winc.exe
 data/
 plugins/
-└── winc.remove-duplicate-lines/
+├── winc.remove-duplicate-lines/
+│   ├── plugin.json
+│   └── main.rhai
+├── winc.remove-empty-line/
+│   ├── plugin.json
+│   └── main.rhai
+├── winc.sort-json-keys/
+│   ├── plugin.json
+│   └── main.rhai
+└── winc.chinese-conversion/
     ├── plugin.json
-    └── main.rhai
+    ├── main.rhai
+    └── dictionaries/
 ```
 
 旧版升级时，将 `data/plugins` 中的插件目录移入同级的 `plugins`，同名插件保留自己
@@ -38,6 +48,19 @@ plugins/
 
 修改原来的导入目录不会影响已安装副本；开发时修改已安装脚本，随后执行
 “插件：重新加载”。禁用状态保存在包目录的 `.disabled` 文件中。
+
+## 独立插件仓库
+
+插件源码、字典和 ZIP 在 [Winc-plugin](https://github.com/linmii/Winc-plugin) 独立维护。
+Winc 保留插件运行时和宿主接口，便携包不再预装插件。已有安装中的插件目录继续有效。
+
+目前提供去除重复行、删除空白行、JSON / JSONC 按键名排序、简繁互转。
+具体用法和选项以 Winc-plugin 的说明为准。
+
+在 Winc-plugin 仓库运行 `pwsh -NoProfile -File scripts/package.ps1` 可打包全部插件，
+产物位于该仓库的 `dist/`；也可以下载其 GitHub Actions 的 `Winc-plugins` 构建产物。
+先解压 Actions 产物，再通过“插件：导入插件包或清单”导入其中单个插件 ZIP。
+只修改插件时，在 Winc-plugin 提交和打包即可；新增宿主接口时才需要修改 Winc。
 
 ## 插件格式
 
@@ -47,7 +70,7 @@ my-plugin/
 └── main.rhai
 ```
 
-ZIP 内直接放 `plugin.json` 和脚本文件，不要额外包一层目录。导入时只复制清单和被声明的脚本。
+ZIP 内直接放 `plugin.json`、脚本和资源文件，不要额外包一层目录。导入时只复制清单和被声明的脚本、资源。
 
 ```json
 {
@@ -95,7 +118,15 @@ options.prefix + text.to_upper()
 有多个非空选区时分别调用脚本，在一个撤销单元中应用所有结果；重叠选区会先合并。
 所有选区都为空时处理全文。任何一次调用失败都会放弃整个操作，不会部分替换。
 
-脚本没有文件、网络、进程和编辑器内部对象的访问接口；不支持 `import` 和动态 `eval`。
+### 只读资源
+
+清单可选字段 `"resources": ["dictionaries/words.txt"]` 声明 UTF-8 文本文件，脚本用
+`read_resource("dictionaries/words.txt")` 获取内容。资源与脚本分开计量，导入、加载时统一校验，
+加载后使用只读内存快照；更改文件需重新加载。读取未声明路径会报错。
+路径必须在插件包内，不能读取任意文件、父目录或符号链接。此扩展保持原有无资源 API v1 插件兼容，
+使用资源的新插件需要更新宿主。
+
+脚本没有任意文件、网络、进程和编辑器内部对象的访问接口；不支持 `import` 和动态 `eval`。
 插件使用源码分发，加载时编译并缓存 Grain 程序；没有字节码包和 VS Code VSIX 兼容接口。
 
 ## 执行与限制
@@ -104,15 +135,11 @@ options.prefix + text.to_upper()
 - 单次操作输入、输出总量各不超过 8 MiB，最多 256 个选区。
 - 脚本执行限制为 500 万操作、32 层函数调用，并检查 5 秒执行期限和取消信号。
   这些是脚本检查点上的限制，不是操作系统级的硬实时或进程内存隔离。
-- 单脚本最多 256 KiB，清单最多 64 KiB，ZIP 最多 16 MiB；最多安装 64 个插件。
+- 单脚本最多 2 MiB，单个资源最多 8 MiB，脚本和资源合计最多 16 MiB（解压后），最多 32 个资源。
+- 清单最多 64 KiB，ZIP 压缩包最多 16 MiB；最多安装 64 个插件。资源不计入单脚本大小，但计入包总量。
 - 包内路径必须是相对路径，拒绝目录穿越、符号链接和重复的 ZIP 路径。
 - 执行期间文档被编辑、关闭或改成只读时，不会用旧结果覆盖文档。
 - 插件禁用、重新加载或窗口关闭后，运行中的结果会被取消或丢弃。
-
-“去除重复行”示例保留首次出现的行及其顺序；输出使用文档的换行符，保留原输入末尾是否有换行。
-纯空行文本是例外：返回空文本，编辑器中只显示一行空白，不额外补回末尾换行。
-将 `ignore_case` / `trim_whitespace` 改为 `true` 可以忽略大小写或首尾空白进行比较，保留的行
-仍保有原始内容。
 
 ## 维护与测试
 
@@ -125,14 +152,3 @@ rtk cargo test -p winc-app plugins
 ```
 
 API v1 仅开放文本处理。文件访问、网络调用、事件订阅和自定义界面需要后续单独设计接口和版本约定。
-
-## 本次 Windows 验证记录
-
-- Debug 和 Release 构建成功；格式检查、全 workspace Clippy（警告视为错误）和文档构建通过。
-- 插件运行模块 6 项测试通过；应用插件集成 5 项和新增离屏界面 1 项测试通过。
-- 应用层原有与新增共 885 项测试通过（另有 95 项忽略；之后新增的离屏测试单独通过）。
-- Git 测试受系统 core.autocrlf=true 影响；使用仅供测试的独立系统配置后，96 项 Git 测试通过，未修改用户 Git 配置。
-- 全仓库测试不是全绿：1 项 Markdown Emoji 测试和 5 项终端回放测试仍因检出的数据/快照含 CRLF 失败，相关文件未修改。
-- 运行 cargo xtask bench 1：large.rs 启动 417.1 ms；滚动 p95 1.8 ms，按键 p95 1.9 ms。
-  启动和超大文件滚动超过仓库按 macOS M4 Pro 校准的预算；未做本机改动前对照，不能据此判断插件引入的性能变化。
-- 当前验证平台为 Windows；macOS/Linux 构建与原生文件选择器尚未实机验证。

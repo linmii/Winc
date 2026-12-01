@@ -6,8 +6,9 @@ request needs before it can be merged.
 ## Before You Start
 
 - Search the existing issues and pull requests first.
-- For a larger change, such as a new feature, a new module, or a change to the rendering pipeline,
-  open an issue to discuss it before writing code.
+- Every pull request resolves an issue. If there is none yet, open one first; for a larger change,
+  such as a new feature, a new module, or a change to the rendering pipeline, discuss it there
+  before writing code.
 - Report security problems privately as described in [SECURITY.md](SECURITY.md), not in a public
   issue.
 - Read and sign the [Contributor License Agreement](CLA.md). On your first pull request, a bot asks
@@ -24,10 +25,13 @@ it is edited to follow one.
 | --- | --- |
 | `area: …` | The part of winc concerned, from the Area field |
 | `platform: …`, `arch: …` | The system and processor, from the Platform field |
-| `status: needs triage` | Not yet reviewed by a maintainer |
+| `status: needs template` | Not written with a form; cleared once it is edited to follow one |
 | `status: needs info` | Waiting for the author; closed after 14 days without a reply and reopened when the author replies |
-| `status: confirmed` | Reproduced or accepted, ready to be worked on |
-| `priority: high`, `priority: low` | Set by maintainers when an issue is more or less urgent than usual |
+| `duplicate`, `wontfix` | Closed as a duplicate, or as not planned |
+
+Maintainers track progress and priority in the project, and can mark an issue with a comment that
+starts with `/needs-info` (followed by what is missing), `/duplicate #123` or `/wontfix`; the last
+two also close it.
 
 The labels are defined in [labels.json](labels.json).
 
@@ -115,12 +119,24 @@ your branch.
 
 ## Pull Request Review
 
-A maintainer reviews every pull request. The checks "CI", "Commit messages", and "CLA" must pass
-before a pull request is merged; a pull request into `main` must also pass "Source branch" and
-"Release version". Maintainers may ask for changes, or close a pull request that does not fit the
-project's direction.
+A maintainer reviews every pull request that is ready for review; drafts are not reviewed. The
+checks "CI", "Commit messages", and "CLA" must pass before a pull request is merged; a pull request
+into `main` must also pass "Source branch" and "Release version". Maintainers may ask for changes,
+or close a pull request that does not fit the project's direction.
+
+A pull request becomes a draft when either of these is missing:
+
+- A linked issue: write `Fixes #123` in the description, or link the issue under Development.
+  Without one, the pull request becomes a draft at once.
+- The CLA signatures of all commit authors. If any is still missing 30 minutes after the pull
+  request is opened, it becomes a draft.
+
+Once both are in place, a pull request made a draft this way is marked ready for review again.
+
+A draft, whoever made it one, is closed 7 days after it became a draft or was reopened. Reopen
+it when it is ready; it is closed again if it stays a draft for another 7 days.
 
 ## License
 
 By contributing, you agree to the [Contributor License Agreement](CLA.md), and your contributions
-are licensed under the [Apache License, Version 2.0](../LICENSE).
+are licensed under the [GNU General Public License, version 3 or later](../LICENSE).

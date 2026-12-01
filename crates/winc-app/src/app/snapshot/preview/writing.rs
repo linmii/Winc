@@ -41,6 +41,14 @@ fn select(app: &mut App, needle: &str) {
     doc.selection = winc_core::Selection::new(a, b);
 }
 
+/// 在可编辑的预览中选中第一处 `needle`，显示格式工具栏并重绘。
+fn select_with_toolbar(app: &mut App, needle: &str) {
+    select(app, needle);
+    app.start_live_editing();
+    app.offer_selection_toolbar();
+    paint(app);
+}
+
 #[test]
 fn writing_commands_edit_the_markdown_source() {
     let (mut app, dir) = source_doc("md-writing", "标题\n\n一\n二\n\n正文\n");
@@ -223,7 +231,7 @@ fn link_paths_are_suggested_while_typing() {
         let hits = &app.preview.markdown.suggest.hits;
         (hits.iter())
             .map(|hit| match hit {
-                Hit::File(path, _) => path.clone(),
+                Hit::File(path, _) | Hit::Entry(path, ..) => path.clone(),
                 Hit::Heading(_, _, slug) => format!("#{slug}"),
                 Hit::Command(command) => format!("/{}", command.label()),
             })
@@ -285,6 +293,87 @@ fn link_paths_are_suggested_while_typing() {
     app.open_path(&notes);
     app.track_suggest();
     assert!(app.preview.markdown.suggest.at.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 回归：地址含 `/` 时列出所指目录中的各项，目录在前；选中目录后继续列出其中的各项。相对地址
+/// 从文档所在的目录起算，名字中的空格写成 `%20`。
+#[test]
+fn link_paths_complete_folder_by_folder() {
+    use crate::app::preview::markdown::suggest::Hit;
+    use winit::keyboard::{Key, NamedKey};
+    let (mut app, dir) = source_doc("md-suggest-folder", "");
+    std::fs::create_dir_all(dir.join("docs/img")).unwrap();
+    std::fs::create_dir_all(dir.join("my notes")).unwrap();
+    std::fs::write(dir.join("docs/guide.md"), "# 指南\n").unwrap();
+    std::fs::write(dir.join("docs/img/shot.png"), b"png").unwrap();
+    std::fs::write(dir.join("my notes/a b.md"), "").unwrap();
+    // 目录在后台读好后才有结果：测试中读取在当前线程完成，再看一次即按其中的各项筛选。
+    let track = |app: &mut App| {
+        app.track_suggest();
+        app.track_suggest();
+    };
+    let typed = |app: &mut App, text: &str| {
+        app.run(winc_editor::Command::Insert(text.into()));
+        track(app);
+    };
+    let listed = |app: &App| -> Vec<String> {
+        (app.preview.markdown.suggest.hits.iter())
+            .map(|hit| match hit {
+                Hit::Entry(name, _, true) => format!("{name}/"),
+                Hit::Entry(name, _, false) => name.clone(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    };
+    let enter = |app: &mut App| {
+        paint(app);
+        assert!(app.suggest_key(&Key::Named(NamedKey::Enter)));
+        track(app);
+    };
+
+    app.track_suggest();
+    typed(&mut app, "见 [指南](./");
+    let root = listed(&app);
+    assert_eq!(root[..3], ["docs/", "my notes/", "src/"], "{root:?}");
+    assert!(root.contains(&"Cargo.toml".to_owned()), "{root:?}");
+    assert!(!root.contains(&"NOTES.md".to_owned()), "{root:?}");
+    paint(&mut app);
+    shoot(&mut app, "md-suggest-folder");
+    enter(&mut app);
+    assert_eq!(marked(&app), "见 [指南](./docs/|");
+    assert_eq!(listed(&app), ["img/", "guide.md"]);
+    typed(&mut app, "G");
+    assert_eq!(listed(&app), ["guide.md"]);
+    enter(&mut app);
+    assert_eq!(marked(&app), "见 [指南](./docs/guide.md)|");
+    assert!(app.preview.markdown.suggest.at.is_none());
+
+    // 图片只列出目录和图片。
+    typed(&mut app, "\n![](docs/");
+    assert_eq!(listed(&app), ["img/"]);
+    // 名字中的空格写成 `%20`，之后的地址仍按目录补全。
+    typed(&mut app, ")\n[](./my");
+    assert_eq!(listed(&app), ["my notes/"]);
+    enter(&mut app);
+    assert!(
+        marked(&app).ends_with("[](./my%20notes/|"),
+        "{}",
+        marked(&app)
+    );
+    assert_eq!(listed(&app), ["a b.md"]);
+    enter(&mut app);
+    assert!(marked(&app).ends_with("[](./my%20notes/a%20b.md)|"));
+
+    // 子目录中的文档：`./` 列出文档所在的目录（不含文档自己），`../` 列出上一级。
+    app.open_path(&dir.join("docs/guide.md"));
+    app.editor.load_active();
+    put_caret(&mut app, "指南", true);
+    track(&mut app);
+    typed(&mut app, "\n\n[](./");
+    assert_eq!(listed(&app), ["img/"]);
+    typed(&mut app, ")\n[](../do");
+    assert_eq!(listed(&app), ["docs/", "Dockerfile"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -374,6 +463,43 @@ fn focus_and_typewriter_modes_follow_the_caret() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 回归：打字机模式下在文末编辑时，光标所在行居中的滚动位置超过普通的上限；自动保存后文件监视
+/// 报告变化，限制滚动范围时滚回上限，编辑区上下跳动。
+#[test]
+fn typewriter_scroll_past_the_end_survives_file_changes() {
+    let text: String = (0..80).map(|i| format!("第 {i} 段\n\n")).collect();
+    let (mut app, dir) = source_doc("md-typewriter-end", &text);
+    assert!(app.run_action(Action::MarkdownTypewriterMode));
+    app.scroll.keyed = true;
+    put_caret(&mut app, "第 79 段", true);
+    app.ensure_caret_visible();
+    app.scroll.glide = None;
+    let scroll = app.editor.active().unwrap().scroll_line;
+    assert!(scroll > app.max_scroll_line(), "文末的行居中");
+
+    let path = dir.join("NOTES.md");
+    app.apply_changes(winc_editor::Changes {
+        paths: vec![path],
+        rescan: false,
+        git: false,
+    });
+    assert_eq!(app.editor.active().unwrap().scroll_line, scroll);
+    // 滚轮向上滚一行同样不先滚回上限。
+    let id = app.editor.active().unwrap().id;
+    app.scroll_editor_by_pixels(id, 0.0, app.fonts.line_height);
+    let wheeled = app.editor.active().unwrap().scroll_line;
+    assert!((wheeled - (scroll - 1.0)).abs() < 1e-6, "{wheeled}");
+
+    // 关闭打字机模式后按普通的上限限制。
+    assert!(app.run_action(Action::MarkdownTypewriterMode));
+    app.clamp_scroll();
+    assert_eq!(
+        app.editor.active().unwrap().scroll_line,
+        app.max_scroll_line()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 点标题左边的箭头收起下面的一节，再点一次展开；收起时光标在这一节里的移到标题末尾。
 #[test]
 fn headings_fold_their_sections_in_the_preview() {
@@ -446,7 +572,7 @@ fn clicking_back_and_forth_does_not_drift() {
         // 每次都点那一块现在所在的位置，和来回点击时一样。
         let laid = app.preview.markdown.layout.as_ref().unwrap();
         let block = if k % 2 == 0 { 1 } else { 5 };
-        let h = laid.blocks[block].1.height;
+        let h = laid.blocks[block].block.height;
         let y = area.y - app.preview.markdown.scroll() + laid.pad + laid.tops[block] + h - 10.0;
         super::click(&mut app, (area.x + area.w / 2.0, y));
         settle(&mut app);
@@ -467,7 +593,7 @@ fn tall_diagrams_shrink_then_fold_until_expanded() {
     let (mut app, dir) = live_doc("md-tall", &text);
     let height = |app: &App| {
         app.preview.markdown.layout.as_ref().unwrap().blocks[1]
-            .1
+            .block
             .height
     };
     let cap = (app.preview.markdown.area.h * 0.66).round().max(320.0);
@@ -725,7 +851,7 @@ fn identical_tall_diagrams_expand_separately() {
     let (mut app, dir) = live_doc("md-tall-twins", &text);
     let height = |app: &App, i: usize| {
         app.preview.markdown.layout.as_ref().unwrap().blocks[i]
-            .1
+            .block
             .height
     };
     let folded = height(&app, 1);
@@ -782,6 +908,34 @@ fn slash_lists_writing_commands() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 输入 `/1`、`/2`、`/3` 直接筛出对应级别的标题；中文输入法的顿号和全角数字同样可用。
+#[test]
+fn slash_numbers_filter_headings_and_fullwidth_input_works() {
+    use crate::app::preview::markdown::slash::Slash;
+    use crate::app::preview::markdown::suggest::Hit;
+    use winit::keyboard::{Key, NamedKey};
+    let (mut app, dir) = source_doc("md-slash-numbers", "");
+    app.track_suggest();
+    let typed = |app: &mut App, text: &str| {
+        app.run(winc_editor::Command::Insert(text.into()));
+        app.track_suggest();
+    };
+    let first = |app: &App| app.preview.markdown.suggest.hits.first().cloned();
+    let enter = |app: &mut App| {
+        paint(app);
+        assert!(app.suggest_key(&Key::Named(NamedKey::Enter)));
+    };
+    typed(&mut app, "/1");
+    assert_eq!(first(&app), Some(Hit::Command(Slash::Heading(1))));
+    enter(&mut app);
+    assert_eq!(marked(&app), "# |");
+    typed(&mut app, "\n\n、２");
+    assert_eq!(first(&app), Some(Hit::Command(Slash::Heading(2))));
+    enter(&mut app);
+    assert_eq!(marked(&app), "# \n\n## |");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 回归：源代码中写作命令的列表覆盖在文字上方，鼠标位于列表上时显示箭头。
 #[test]
 fn the_text_cursor_leaves_the_slash_list_in_the_source() {
@@ -821,18 +975,7 @@ fn right_clicks_on_the_slash_list_reach_no_menu() {
 fn selecting_text_shows_the_format_toolbar() {
     use crate::app::preview::markdown::toolbar::Tool;
     let (mut app, dir) = live_doc("md-toolbar", "前文\n\n这是一段要强调的文字。\n");
-    let select = |app: &mut App, needle: &str| {
-        let text = doc_text(app);
-        let at = text.find(needle).unwrap();
-        let doc = app.editor.active_mut().unwrap();
-        let rope = doc.text().rope().unwrap();
-        let (a, b) = (rope.byte_to_char(at), rope.byte_to_char(at + needle.len()));
-        doc.selection = winc_core::Selection::new(a, b);
-        app.start_live_editing();
-        app.offer_selection_toolbar();
-        paint(app);
-    };
-    select(&mut app, "强调");
+    select_with_toolbar(&mut app, "强调");
     assert!(app.hits.selection_card.is_some());
     shoot(&mut app, "md-toolbar");
     let bold = (app.hits.selection_tools.iter())
@@ -854,8 +997,48 @@ fn selecting_text_shows_the_format_toolbar() {
     assert!(app.hits.selection_card.is_none());
     // 关闭设置后不显示。
     app.config.markdown_selection_toolbar = Some(false);
-    select(&mut app, "前文");
+    select_with_toolbar(&mut app, "前文");
     assert!(app.hits.selection_card.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 回归：连续点击格式工具栏的按钮时，选区随标记的增删和字形的变化改变宽度，工具栏跟着选区的
+/// 中点左右移动。
+#[test]
+fn the_format_toolbar_stays_put_while_its_buttons_are_clicked() {
+    use crate::app::preview::markdown::toolbar::Tool;
+    let (mut app, dir) = live_doc("md-toolbar-steady", "前文\n\n这是一段要强调的文字。\n");
+    select_with_toolbar(&mut app, "强调");
+    let card = app.hits.selection_card.unwrap();
+    let tools = [
+        Tool::Bold,
+        Tool::Bold,
+        Tool::Code,
+        Tool::Highlight,
+        Tool::Bold,
+    ];
+    for tool in tools {
+        let (button, _) = *(app.hits.selection_tools.iter())
+            .find(|(_, t)| *t == tool)
+            .unwrap();
+        super::click(
+            &mut app,
+            (button.x + button.w / 2.0, button.y + button.h / 2.0),
+        );
+        paint(&mut app);
+        let now = app.hits.selection_card.expect("点击后仍显示工具栏");
+        assert_eq!(
+            now.x,
+            card.x,
+            "点击 {tool:?} 后工具栏移动：{}",
+            doc_text(&app)
+        );
+    }
+    // 重新选中文字后不再沿用固定的位置，按新的选区放置。
+    select_with_toolbar(&mut app, "前文");
+    assert!(app.hits.selection_card.is_some());
+    let toolbar = app.preview.markdown.toolbar.unwrap();
+    assert_eq!(toolbar.left, None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

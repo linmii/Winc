@@ -17,6 +17,8 @@ pub(crate) mod preview;
 mod release_notes;
 pub(crate) mod remote;
 pub(crate) mod scroll;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+mod selected;
 mod settings;
 pub(crate) mod setup;
 #[cfg(test)]
@@ -45,9 +47,10 @@ pub(crate) use editor::sticky::{place_sticky_rows, sticky_limit};
 pub(crate) use git::branch::picker::{GitAnchor, PickerPart};
 pub(crate) use git::changes::{ChangeTarget, MARK_W, mark_x, ruler_rows};
 pub(crate) use git::commit::{
-    COMMIT_ROW, CommitGroup, CommitLabels, CommitName, CommitOverflow, CommitParts, CommitRow,
-    CommitRows, CommitScope, CommitSort, CommitTarget, DRAWER_TOP, MESSAGE_LINE, MESSAGE_PAD,
-    OtherGroup, OtherRow, StashLine, StashView, SyncState, WorktreeLine,
+    ActionStrip, COMMIT_ROW, CardState, CommitGroup, CommitLabels, CommitName, CommitOverflow,
+    CommitParts, CommitRow, CommitRows, CommitScope, CommitSort, CommitTarget, DRAWER_TOP,
+    HistoryLine, HistoryTarget, MESSAGE_LINE, MESSAGE_PAD, OtherGroup, OtherRow, PeekView,
+    StashLine, SyncState, WorktreeLine,
 };
 pub(crate) use input::context_menu::{
     CHECK_COLUMN, ICON_COLUMN, MenuIcon, POPUP_PAD, POPUP_TEXT_X, PopupLevel, PopupMenu, PopupRow,
@@ -56,17 +59,23 @@ pub(crate) use input::context_menu::{
 pub use input::context_menu::{ContextMenu, MenuButton, MenuCommand};
 pub use input::palette::palette;
 pub(crate) use lifecycle::alert::{AlertButton, AlertKey, AlertPart, AlertParts, InAppAlert};
-use lifecycle::appearance::{forced_theme, unusable_font};
+pub(crate) use lifecycle::appearance::font_set;
+use lifecycle::appearance::{
+    editor_font_weight, font_specs, forced_theme, terminal_font_weight, ui_font_weight,
+    unusable_font,
+};
 pub(crate) use lifecycle::backup::{
     Prepared, prepare_restore, restore_at_launch, restore_prepared,
 };
 pub use lifecycle::closing::{CloseRequest, SaveChoice, SavePrompt};
-pub use lifecycle::notice::{NoticeAction, NoticeGhost, NoticeKind};
+pub(crate) use lifecycle::notice::NoticeHit;
+pub use lifecycle::notice::{Notice, NoticeAction, NoticeKey, NoticeKind};
 pub use lifecycle::title_bar::WindowControl;
 pub(crate) use lifecycle::title_bar::resize_cursor;
 pub(crate) use lifecycle::wallpaper::Layer as WallpaperLayer;
 use lifecycle::window::frame_interval;
 pub(crate) use scroll::ScrollTarget;
+pub(crate) use settings::rulers_text;
 pub(crate) use settings::shortcuts::KeyEdit;
 pub use settings::{DialogCache, SettingsState};
 pub(crate) use status::language_picker::LanguageRow;
@@ -110,10 +119,12 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::ModifiersState;
 use winit::window::{CursorIcon, Theme, Window, WindowId};
 
+use cpui_render::{
+    Font, FontError, FontSet, FontSpec, FontStack, FontSystem, FontWeight, Metrics, Rect, Renderer,
+};
 use winc_core::text::{self, MAX_LINE_BYTES, MAX_LINE_CHARS};
 use winc_core::{Lines, Selection};
 use winc_editor::{COPY_LIMIT, Command, DocumentId, Editor, Entry, EntryKind, FileIndex, Search};
-use winc_render::{FontError, FontKind, FontSpec, Metrics, Rect, Renderer};
 
 use winc_config::{Config, Session, State, ThemeChoice, resolve_font_list};
 
@@ -135,6 +146,8 @@ type OrderedTask = Box<dyn FnOnce() + Send>;
 pub enum UserEvent {
     /// Plugin loading or text transformation completed.
     PluginsReady,
+    /// 弹出打开或另存为面板：提示框中选了需要选择路径的按钮。
+    Pick(Pick),
     /// 打开或另存为面板已关闭；取消时路径为 `None`。
     Picked(Pick, Option<PathBuf>),
     /// 全局搜索产生了新结果，或已搜索完成。
@@ -159,6 +172,9 @@ pub enum UserEvent {
     /// 需要重新计算布局并重绘。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     TrafficLightsMoved,
+    /// 窗口外观变化后重新摆放红绿灯。
+    #[cfg(target_os = "macos")]
+    RepositionTrafficLights,
     /// 询问是否将应用移到「应用程序」文件夹（见 `crate::macos::install`）；在窗口显示后处理，
     /// 提示框依附于窗口。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -185,6 +201,8 @@ pub enum UserEvent {
     /// X11、Wayland 上系统的深浅色外观变了，交给每个窗口（见 `crate::color_scheme`）。
     #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
     SystemThemeChanged(Theme),
+    /// 后台重新读取了用户主题目录：主题列表和读取中遇到的问题。
+    ThemesLoaded(Box<(Themes, Vec<String>)>),
     /// 右键菜单中选中一项，参数是 `AppKit` 菜单项的编号（`tag`）。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     MenuCommand(isize),
@@ -253,6 +271,8 @@ pub enum UserEvent {
     ),
     /// 拖进文件树的文件和目录已在后台复制完成：各个副本的路径、复制失败的说明，以及这次复制。
     Copied(Vec<PathBuf>, Vec<String>, Arc<winc_editor::Copying>),
+    /// 文件树中选中的文件已在后台整理成提示词，待写入剪贴板。
+    PromptCopied(Result<winc_editor::Prompt, workspace::PromptCopyError>),
     /// 窗口已关闭时点击了程序坞中的图标（macOS）：重新显示窗口。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Reopen,
@@ -304,6 +324,8 @@ pub enum UserEvent {
     RemoteListed,
     /// 后台为目录菜单读好了一个远端目录。
     FolderListed,
+    /// 后台为链接地址的补全读好了一个目录。
+    LinkFolderListed,
     /// 后台启动好了对一个目录的监视，或者没能启动。
     WatcherStarted,
     /// 到远端主机的连接意外中断。
@@ -312,8 +334,10 @@ pub enum UserEvent {
     RemoteShells,
     /// 后台的文件操作（新建、改名、移动、删除）已完成。
     FileWorked,
-    /// 后台为远端文件的格式化选好了工具。
+    /// 后台为一次格式化选好了工具。
     FormatPlanned,
+    /// 后台为设置的格式化页算出了工具选择。
+    ToolsPlanned,
     /// 连接远端主机的 `ssh` 发来了输入请求。
     RemoteQuestion,
     /// 后台到远端主机的连接到达了新的阶段。
@@ -345,6 +369,8 @@ pub enum UserEvent {
     TerminalPaste(u16, String),
     /// 要粘贴到远端终端标签的图片或文件已在后台传到那台主机：标签，那里的路径或失败的原因。
     TerminalUploaded(u16, Result<Vec<String>, String>),
+    /// 要粘贴到本机终端标签的图片已在后台存为文件：标签，文件的路径或失败的原因。
+    TerminalImageSaved(u16, Result<PathBuf, String>),
     /// 确认框中确认日志中对一个提交的操作（签出该提交、硬重置）。
     GitLogConfirmed(git::log::LogConfirmed),
     /// 确认框中确认移除参数所指的工作树；第二个参数是一并删除的分支（勾选「同时删除分支」时）。
@@ -384,6 +410,10 @@ pub enum UserEvent {
     Replaced,
     /// 大文件的后台断行已完成。
     Wrapped,
+    /// 当前文档与剪贴板、已保存的版本的比较已在后台完成。
+    Compared,
+    /// 文件树中两个文件的比较已在后台完成。
+    FilesCompared,
     /// 确认框上确认了全部替换；参数为弹出确认框时结果列表中的匹配总数。
     ReplaceAllConfirmed(usize),
 }
@@ -475,6 +505,8 @@ pub enum Focus {
     Outline,
     /// 日志标签标题栏的筛选输入框。
     LogFilter,
+    /// Git 面板中的日志（面板模式下日志获得焦点时）。
+    GitPanel,
     /// 功能对话框（新建工作树）里的输入框。
     Dialog,
 }
@@ -545,6 +577,8 @@ pub enum Hover {
     Preview(winc_editor::PreviewMode),
     /// 标签栏右端「在浏览器中打开」。
     Browser,
+    /// 标签栏右端「运行当前文件」。
+    RunFile,
     /// Markdown 预览里的链接（`MarkdownPreview::links` 的序号）。
     MarkdownLink(usize),
     /// 链接地址补全列表的第几行。
@@ -570,6 +604,8 @@ pub enum Hover {
     Splitter,
     /// 编辑区和终端面板之间的间距（拖动可调整面板大小）。
     TerminalDivider,
+    /// Git 面板中可点击的位置：标题行的标签和按钮、上沿的间距。
+    GitPanel(git::panel::PanelHit),
     /// 文件视图中大纲标题行的上沿（上下拖动可调整大纲的高度）。
     OutlineDivider,
     /// 分栏预览中间的分隔线（左右拖动可调整两侧的宽度）。
@@ -605,6 +641,8 @@ pub enum Hover {
     Crumb(usize),
     /// 状态栏右侧可点击的一项（缩进、行尾）。
     Status(StatusItem),
+    /// 状态栏中被截短的消息。
+    StatusMessage,
     /// 编辑区顶部钉住的一层，参数是层级。
     Sticky(usize),
     /// 编辑区行号栏：显示可折叠行的箭头。
@@ -617,8 +655,12 @@ pub enum Hover {
     LongLine(usize),
     /// 滚动条的可点击区域。
     Scrollbar(Scrollbar),
-    /// 提示条上的按钮。
-    NoticeButton,
+    /// 提示条，参数是提示的编号。
+    Notice(u64),
+    /// 提示条上的按钮，参数是提示的编号。
+    NoticeButton(u64),
+    /// 提示条上的关闭按钮，参数是提示的编号。
+    NoticeClose(u64),
     /// 冲突卡片上的按钮。
     ConflictButton(ConflictAction),
     /// 差异标签中的可点击目标。
@@ -647,19 +689,37 @@ impl Hover {
                     terminal::HeaderHit::Position
                         | terminal::HeaderHit::SearchDialog
                         | terminal::HeaderHit::Maximize
+                        | terminal::HeaderHit::Editor
+                        | terminal::HeaderHit::Panel
                         | terminal::HeaderHit::Split
                         | terminal::HeaderHit::ShellMenu
                         | terminal::HeaderHit::Find(_)
                         | terminal::HeaderHit::Hide
                         | terminal::HeaderHit::Run(_),
                 )
-                | Hover::Status(StatusItem::Terminal | StatusItem::Remote | StatusItem::Settings)
+                | Hover::Status(
+                    StatusItem::Position
+                        | StatusItem::Terminal
+                        | StatusItem::GitPanel
+                        | StatusItem::Remote
+                        | StatusItem::Notices
+                        | StatusItem::Settings
+                )
+                | Hover::StatusMessage
                 | Hover::TreeMore
+                | Hover::GitPanel(
+                    git::panel::PanelHit::ToEditor
+                        | git::panel::PanelHit::ToPanel
+                        | git::panel::PanelHit::Maximize
+                        | git::panel::PanelHit::Hide
+                )
+                | Hover::Commit(CommitTarget::Generate)
                 | Hover::SidebarButton
                 | Hover::Tab(..)
                 | Hover::TabList
                 | Hover::Preview(_)
                 | Hover::Browser
+                | Hover::RunFile
                 | Hover::ViewTab(_)
                 | Hover::Outline(OutlineTarget::FoldAll)
                 | Hover::MarkdownToc(preview::markdown::TocTarget::Pin)
@@ -667,12 +727,15 @@ impl Hover {
                 | Hover::MarkdownLinkText(_)
                 | Hover::Search(_)
                 | Hover::Panel(
-                    PanelButton::Tool(_)
+                    PanelButton::OpenFolder
+                        | PanelButton::Tool(_)
                         | PanelButton::Details
                         | PanelButton::Expand
                         | PanelButton::Case
                         | PanelButton::Word
                         | PanelButton::Regex
+                        | PanelButton::Ignored
+                        | PanelButton::OpenOnly
                         | PanelButton::ReplaceAll
                 )
                 | Hover::RowAction(..)
@@ -708,6 +771,7 @@ impl Hover {
                 )
                 | Hover::Commit(
                     CommitTarget::Log
+                        | CommitTarget::History(HistoryTarget::Log | HistoryTarget::Commit(_))
                         | CommitTarget::Sync
                         | CommitTarget::Location
                         | CommitTarget::WorktreeNew
@@ -723,6 +787,14 @@ impl Hover {
                         | CommitTarget::StageFile(..)
                         | CommitTarget::GroupStage(_)
                         | CommitTarget::DirStage(..)
+                        | CommitTarget::DirRevert(_)
+                        | CommitTarget::OtherOpen(..)
+                        | CommitTarget::OtherRevert(..)
+                        | CommitTarget::OtherStage(..)
+                        | CommitTarget::OtherGroupStage(..)
+                        | CommitTarget::OtherGroupRevert(..)
+                        | CommitTarget::OtherDirRevert(_)
+                        | CommitTarget::OtherDirStage(..)
                 )
                 | Hover::Diff(
                     DiffTarget::Combined
@@ -807,6 +879,8 @@ enum Drag {
     Hex,
     /// 在 Markdown 预览中拖选文字（`App::drag_markdown`）。
     MarkdownText,
+    /// 拖动 Markdown 预览中块的把手，调整块在原文中的先后（`App::drag_markdown_block`）。
+    MarkdownBlock,
     /// 拖动预览中图片的把手调整大小（`App::drag_image_resize`）。
     ImageResize,
     /// 在表格中拖选单元格（`App::drag_table`）。
@@ -823,6 +897,11 @@ enum Drag {
     ///
     /// 面板位于下方时为纵坐标和高度，位于右侧时为横坐标和宽度。
     TerminalDivider {
+        start: f32,
+        size: f32,
+    },
+    /// 拖动 Git 面板的上沿：按下时的纵坐标、面板当时的高度（逻辑像素）。
+    GitPanelDivider {
         start: f32,
         size: f32,
     },
@@ -863,6 +942,11 @@ enum Drag {
         start_x: f32,
         start_width: f32,
     },
+    /// 拖动并排差异的连接带，记录拖动基准的横坐标和左侧文字区宽度（逻辑像素）。
+    DiffSplit {
+        start_x: f32,
+        start_left: f32,
+    },
     /// 拖动日志列表里作者一列的左边缘：按下时的横坐标、作者一列当时的宽度。
     LogColumn {
         start_x: f32,
@@ -900,6 +984,21 @@ enum Drag {
         unit: diff::SelectUnit,
         origin: (usize, usize),
     },
+}
+
+impl Drag {
+    /// 是否为编辑区中的文本拖动：拖选、按行或列选择、添加选区、拖动文字。
+    fn on_text(self) -> bool {
+        matches!(
+            self,
+            Drag::Select { .. }
+                | Drag::SelectLine { .. }
+                | Drag::Columns { .. }
+                | Drag::ColumnClick { .. }
+                | Drag::AddSelect { .. }
+                | Drag::MoveText { .. }
+        )
+    }
 }
 
 /// 一次鼠标按下的记录，用于识别连击。
@@ -979,8 +1078,10 @@ pub struct App {
     pub opened_terminal: Option<PathBuf>,
 
     // 外观
+    /// 同一进程内各窗口共享的主题列表。
+    pub(crate) themes: Arc<Themes>,
     /// 当前主题的颜色。
-    pub palette: &'static Palette,
+    pub palette: Arc<Palette>,
     /// 界面字体和等宽字体的字体、字号。
     pub fonts: ViewFonts,
     /// 各字体的行高、基线等尺寸和字符格的宽度（逻辑像素），随字体设置和缩放比例更新。
@@ -1097,8 +1198,8 @@ pub struct App {
     deleted_told: HashSet<DocumentId>,
     /// 自动保存的时机：焦点是否离开编辑区，停止输入后何时保存。
     auto_save_watch: workspace::files::AutoSaveWatch,
-    /// 右上角提示条的状态。
-    pub notice: lifecycle::notice::Notice,
+    /// 右上角的提示栈。
+    pub notices: lifecycle::notice::Notices,
 
     // 窗口和事件循环
     /// 帧的绘制与呈现：渲染器、下一帧的安排和测量。
@@ -1116,6 +1217,18 @@ impl App {
     pub(crate) fn request_redraw(&mut self) {
         self.frame.dirty = true;
         self.fetch_tree();
+    }
+
+    /// 测试用：本帧是否有重绘请求。
+    #[cfg(test)]
+    pub(crate) fn frame_dirty(&self) -> bool {
+        self.frame.dirty
+    }
+
+    /// 测试用：清除重绘请求，便于观察后续操作是否再次请求。
+    #[cfg(test)]
+    pub(crate) fn clear_frame_dirty(&mut self) {
+        self.frame.dirty = false;
     }
 
     /// 在后台线程上执行 `job`，完成后发送事件 `done` 唤醒界面线程处理结果（[`App::finished`]）。
@@ -1211,9 +1324,11 @@ impl App {
             UserEvent::RemoteConnected => self.poll_remote(),
             UserEvent::RemoteListed => self.poll_remote_listings(),
             UserEvent::FolderListed => self.poll_folder_levels(),
+            UserEvent::LinkFolderListed => self.poll_link_folders(),
             UserEvent::WatcherStarted => self.poll_watchers(),
             UserEvent::FormatPlanned => self.poll_formatting(),
             UserEvent::PluginsReady => self.poll_plugins(),
+            UserEvent::ToolsPlanned => self.poll_tool_plans(),
             UserEvent::FileWorked => self.poll_file_work(),
             UserEvent::GitMergeSides => self.poll_merge_sides(),
             UserEvent::GitLog => self.poll_log(),
@@ -1229,6 +1344,8 @@ impl App {
             UserEvent::BackedUp => self.collect_backups(false),
             UserEvent::Replaced => self.poll_replace_all(),
             UserEvent::Wrapped => self.poll_wraps(),
+            UserEvent::Compared => self.poll_compares(),
+            UserEvent::FilesCompared => self.poll_file_compares(),
             other => debug_assert!(false, "{other:?} 不是后台任务做完的事件"),
         }
     }
@@ -1291,6 +1408,13 @@ impl App {
             }
             self.preview.markdown.toc_rest = toc(hover).then(Instant::now);
             self.preview.markdown.toc_shown = false;
+            let glow = self.clock(animation::TOC_GLOW);
+            self.preview.markdown.toc_glow = glow.map(|clock| (toc(hover), clock));
+        }
+        if self.move_history_card(self.pointer.hover, hover) {
+            self.pointer.hover = hover;
+            self.request_redraw();
+            return;
         }
         if hover != self.pointer.hover {
             self.leave_tooltip();
@@ -1310,6 +1434,7 @@ impl App {
         self.cancel_tree_drag();
         self.cancel_tab_drag();
         self.cancel_terminal_tab_drag();
+        self.cancel_markdown_block_drag();
         self.pointer.drag = Drag::None;
         self.pointer.close_pressed = None;
         self.pointer.control_pressed = None;
@@ -1322,21 +1447,20 @@ impl App {
 
     /// 在每帧绘制之前推进搜索：继续搜索一个时间片；等待中的跳转已有结果时执行跳转，并按
     /// 搜索结果过滤行。
-    fn advance_search(&mut self) {
+    pub(in crate::app) fn advance_search(&mut self) {
         // 查找条关闭时也可能有等待中的跳转：⌘G、F3 在大文件中一个时间片内没有搜到下一处；
         // Vim 层的查找在查找条关闭时同样高亮匹配。
         let searching =
             self.bars.find.open || self.bars.find.pending_jump.is_some() || self.vim_highlights();
         if searching && let Some((id, _)) = self.update_diff_find() {
-            // 记录的跳转只对当时的文档有效，切换标签后作废。
-            match self.bars.find.pending_jump {
-                Some((pending, pos, backwards)) if pending == id => {
-                    self.jump_to_match(pos, backwards);
-                }
-                Some(_) => self.bars.find.pending_jump = None,
-                None => {}
-            }
+            self.advance_find_jump(id);
             self.apply_line_filter();
+            self.follow_find_viewport();
+            return;
+        }
+        if searching && self.advance_editable_diff_find() {
+            self.apply_line_filter();
+            self.follow_find_viewport();
             return;
         }
         // 焦点在预览上时查找预览的文字。
@@ -1350,19 +1474,15 @@ impl App {
             Some(doc) if searching => {
                 self.bars.search.update(doc);
 
-                // 记录的跳转只对当时的文档有效，切换标签后作废。
-                match self.bars.find.pending_jump {
-                    Some((id, pos, backwards)) if id == doc.id => {
-                        self.jump_to_match(pos, backwards);
-                    }
-                    Some(_) => self.bars.find.pending_jump = None,
-                    None => {}
-                }
+                self.advance_find_jump(doc.id);
             }
             // 标签全部关闭时，等待中的跳转作废；否则会一直按「尚未搜完」处理，每帧都继续绘制。
             None => self.bars.find.pending_jump = None,
             Some(_) => {}
         }
         self.apply_line_filter();
+        if searching {
+            self.follow_find_viewport();
+        }
     }
 }

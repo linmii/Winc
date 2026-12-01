@@ -109,9 +109,8 @@ fn recent_folders_open_and_can_be_forgotten() {
     assert!(app.editor.workspace.is_none());
     assert_eq!(app.state.recent.len(), 1);
     assert!(
-        app.notice
-            .text
-            .as_deref()
+        app.notices
+            .text()
             .is_some_and(|n| n.contains("已从最近列表中移除"))
     );
 
@@ -308,6 +307,128 @@ fn restoring_without_a_session_keeps_the_active_tab() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 回归（#463）：没打开目录的窗口里留着两个未保存的标签，退出后双击另一个文件启动：未保存的
+/// 标签照常恢复，双击的文件排在这些标签之后并且是当前标签，与窗口已打开时再双击的结果相同。
+#[test]
+fn a_file_opened_at_launch_stays_active_after_unsaved_tabs_return() {
+    let dir = search_folder("restore-opened-file");
+    let root = backup_root("restore-opened-file");
+    let (edited, opened) = (dir.join("a.txt"), dir.join("Cargo.toml"));
+    let mut app = blank_app(false);
+    app.backup.root = Some(root.clone());
+    app.open_path(&edited);
+    app.run(Command::Insert("未保存 ".into()));
+    app.new_file();
+    app.run(Command::Insert("草稿".into()));
+    back_up_now(&mut app);
+    drop(app);
+
+    // 与双击启动相同：先打开命令行给出的文件，没有现场，再按备份恢复未保存的标签。
+    let mut editor = Editor::default();
+    editor.open(&opened);
+    crate::app::restore_at_launch(&mut editor, None, Some(&root));
+    let names: Vec<String> = (editor.tabs().iter())
+        .map(|d| d.name().into_owned())
+        .collect();
+    assert_eq!(names, ["a.txt", "untitled", "Cargo.toml"]);
+    assert_eq!(editor.active().unwrap().name(), "Cargo.toml");
+    assert!(editor.tabs()[..2].iter().all(|doc| doc.is_dirty()));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn files_requested_at_launch_stay_active_and_rightmost_while_unsaved_tabs_are_restored() {
+    for with_folder in [false, true] {
+        for target_dirty in [false, true] {
+            let name = format!("launch-backups-{with_folder}-{target_dirty}");
+            let dir = sample_folder(&name);
+            let root = backup_root(&name);
+            let first = dir.join("右键打开 file.txt");
+            let second = dir.join("second.txt");
+            std::fs::write(&first, "requested\n").unwrap();
+            std::fs::write(&second, "second\n").unwrap();
+            let mut editor = Editor::default();
+            if with_folder {
+                editor.open_folder(&dir).unwrap();
+            }
+            editor.open(&first);
+            let mut previous = App::for_test(editor, Config::default());
+            previous.backup.root = Some(root.clone());
+            if target_dirty {
+                previous.run(Command::Insert("未保存的修改 ".into()));
+            }
+            previous.new_file();
+            previous.run(Command::Insert("临时草稿".into()));
+            previous.request_quit();
+            assert!(previous.closing.quit_requested && previous.closing.prompt.is_none());
+            let backup_count = 1 + usize::from(target_dirty);
+            let backups = winc_editor::backup::Backups::new(&root, previous.editor.root());
+            assert_eq!(backups.read_all().len(), backup_count);
+            drop(previous);
+
+            // 与冷启动相同：先打开命令行/资源管理器传入的文件，再恢复热退出备份。
+            let mut targets = Vec::new();
+            if with_folder {
+                targets.push(dir.clone().into_os_string());
+            }
+            targets.extend([
+                first.clone().into_os_string(),
+                second.clone().into_os_string(),
+            ]);
+            let args = crate::cli::parse(targets).unwrap();
+            let mut editor = Editor::default();
+            assert!(crate::open_targets(&mut editor, &args).problems.is_empty());
+            let requested = editor.active().unwrap().id;
+            let restored = crate::app::restore_at_launch(&mut editor, None, Some(&root));
+            assert_eq!(editor.active().unwrap().id, requested);
+            assert_eq!(editor.active().unwrap().name(), "右键打开 file.txt");
+            assert_eq!(editor.active().unwrap().is_dirty(), target_dirty);
+            assert_eq!(editor.documents.len(), 3, "恢复草稿，不重复打开请求的文件");
+            assert!(
+                editor.tabs()[0].path.is_none(),
+                "草稿排在右键打开的文件之前"
+            );
+            assert_eq!(editor.tabs()[1].name(), "右键打开 file.txt");
+            assert_eq!(editor.tabs()[2].name(), "second.txt");
+            let draft = editor
+                .documents
+                .iter()
+                .find(|doc| doc.path.is_none())
+                .unwrap();
+            assert!(draft.is_dirty());
+            assert_eq!(draft.text().rope().unwrap().to_string(), "临时草稿");
+            let expected = if target_dirty {
+                "未保存的修改 requested\n"
+            } else {
+                "requested\n"
+            };
+            assert_eq!(
+                editor.active().unwrap().text().rope().unwrap().to_string(),
+                expected
+            );
+            assert_eq!(std::fs::read_to_string(&first).unwrap(), "requested\n");
+            drop(restored);
+
+            // 无显式文件目标时，仍正常恢复未保存的内容。
+            let mut editor = Editor::default();
+            if with_folder {
+                editor.open_folder(&dir).unwrap();
+            }
+            let restored = crate::app::restore_at_launch(&mut editor, None, Some(&root));
+            assert_eq!(editor.documents.len(), backup_count);
+            assert_eq!(
+                editor.active().unwrap().text().rope().unwrap().to_string(),
+                "临时草稿"
+            );
+            drop(restored);
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+}
+
 #[test]
 fn a_pane_that_takes_over_the_front_keeps_its_own_active_tab() {
     let dir = sample_folder("session-pane-gone");
@@ -449,7 +570,7 @@ fn switching_folders_keeps_each_folders_tabs() {
         [Some(folder_icon), None, None, None, None, None, None]
     );
     let row = popup.row_rects[0];
-    let image = app.frame.renderer.as_ref().unwrap().image().unwrap();
+    let image = app.frame.renderer.as_ref().unwrap().snapshot().unwrap();
     let scale = image.width as f32 / app.layout.window.w;
     let (x0, x1) = ((row.x + 24.0) * scale, (row.x + 46.0) * scale);
     let (y0, y1) = (row.y * scale, row.bottom() * scale);
@@ -623,7 +744,7 @@ fn quitting_keeps_unsaved_changes_for_next_time() {
     let mut editor = Editor::default();
     assert!(crate::open_session_folder(&mut editor, &session));
     let restored = crate::app::restore_at_launch(&mut editor, Some(&session), Some(&root));
-    let mut next = App::new(editor, None, Bench::from_env(), Config::default());
+    let mut next = App::for_test(editor, Config::default());
     next.backup.root = Some(root.clone());
     next.adopt_restored(restored);
     let docs: Vec<(String, bool)> = next
@@ -697,7 +818,7 @@ fn edits_made_after_agreeing_to_quit_are_backed_up_too() {
     let mut editor = Editor::default();
     assert!(crate::open_session_folder(&mut editor, &session));
     let restored = crate::app::restore_at_launch(&mut editor, Some(&session), Some(&root));
-    let mut next = App::new(editor, None, Bench::from_env(), Config::default());
+    let mut next = App::for_test(editor, Config::default());
     next.backup.root = Some(root.clone());
     next.adopt_restored(restored);
     let text = next
@@ -842,14 +963,13 @@ fn a_second_winc_on_the_same_folder_leaves_the_first_ones_backups_alone() {
     assert!(crate::open_session_folder(&mut editor, &session));
     let restored = crate::app::restore_at_launch(&mut editor, Some(&session), Some(&root));
     assert!(editor.documents.iter().all(|d| !d.is_dirty()));
-    let mut second = App::new(editor, None, Bench::from_env(), Config::default());
+    let mut second = App::for_test(editor, Config::default());
     second.backup.root = Some(root.clone());
     second.adopt_restored(restored);
     assert!(
         second
-            .notice
-            .text
-            .as_deref()
+            .notices
+            .text()
             .is_some_and(|n| n.contains("另一个 Winc"))
     );
 
@@ -1007,7 +1127,7 @@ fn a_large_file_from_the_command_line_is_read_after_the_window_opens() {
     assert_eq!(editor.active, Some(0));
 
     // 窗口在后台读好以后跳到命令行给的行和列。
-    let mut app = App::new(editor, None, Bench::from_env(), Config::default());
+    let mut app = App::for_test(editor, Config::default());
     app.load_at_launch(opened.jumps);
     app.poll_loads();
     app.run_when_loaded();
@@ -1061,7 +1181,7 @@ fn waiting_quits_once_the_files_are_closed_and_leaves_no_trace() {
     assert!(crate::open_targets(&mut editor, &args).problems.is_empty());
     // 临时打开模式不打开项目。
     assert!(editor.workspace.is_none());
-    let mut app = App::new(editor, None, Bench::from_env(), Config::default());
+    let mut app = App::for_test(editor, Config::default());
     app.start_one_off(&args);
     let mut winc = crate::winc::Winc::new(None, None);
     let key = winc.add_detached(app);
@@ -1093,7 +1213,7 @@ fn waiting_asks_about_other_unsaved_files_before_quitting() {
     let args = crate::cli::Args { wait: true, ..args };
     let mut editor = Editor::default();
     assert!(crate::open_targets(&mut editor, &args).problems.is_empty());
-    let mut app = App::new(editor, None, Bench::from_env(), Config::default());
+    let mut app = App::for_test(editor, Config::default());
     app.start_one_off(&args);
     let mut winc = crate::winc::Winc::new(None, None);
     let key = winc.add_detached(app);
@@ -1341,7 +1461,7 @@ fn only_the_latest_stored_state_replaces_the_one_in_memory() {
 /// 换目录后上次的标签在后台读好之前：这时记现场不盖掉要恢复的那一份；期间打开的文件在标签
 /// 恢复后仍是当前标签。
 #[test]
-fn a_file_opened_while_tabs_are_restored_stays_current() {
+fn a_file_opened_while_tabs_are_restored_stays_current_and_rightmost() {
     let dir = sample_folder("restore-gap");
     let mut app = app_with(&dir, false);
     let root = app.editor.root().unwrap().to_path_buf();
@@ -1371,10 +1491,7 @@ fn a_file_opened_while_tabs_are_restored_stays_current() {
     let paths: Vec<_> = (app.editor.documents.iter())
         .filter_map(|doc| doc.path.clone())
         .collect();
-    assert!(
-        paths.contains(&first) && paths.contains(&second),
-        "{paths:?}"
-    );
+    assert_eq!(paths, [first, second.clone()]);
     assert_eq!(
         app.editor.active().unwrap().path.as_deref(),
         Some(second.as_path())

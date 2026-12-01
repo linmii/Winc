@@ -74,6 +74,7 @@ impl Filter {
     ///
     /// 各模式以逗号分隔：不含 `/` 的模式在任意一级目录生效（`src` 匹配所有名为 `src` 的目录和
     /// 文件）；以 `./` 或 `/` 开头的模式只从根目录起算；模式指向目录时，目录内的所有文件都匹配。
+    /// Windows 上 `\` 与 `/` 同样分隔路径（那里的 glob 不用 `\` 转义）。
     ///
     /// # Errors
     ///
@@ -94,6 +95,13 @@ impl Filter {
     pub fn includes(&self, path: &Path) -> bool {
         !self.include.matched(path, false).is_ignore()
     }
+
+    /// 不经遍历、直接给出的文件 `path`（例如打开的文件）是否在「包含」之内且不被「排除」。
+    ///
+    /// 「排除」的模式也匹配目录之下的文件，结果与遍历时剪掉目录相同。
+    pub fn admits(&self, path: &Path) -> bool {
+        self.includes(path) && !self.exclude.matched(path, false).is_ignore()
+    }
 }
 
 /// 把一组逗号分隔的 glob 编译为规则；`exclude` 为真时匹配的路径被排除，否则只留下匹配的路径。
@@ -109,6 +117,7 @@ fn globs(root: &Path, text: &str, exclude: bool) -> Result<Override, GlobError> 
     let prefix = if exclude { "!" } else { "" };
     let mut builder = OverrideBuilder::new(root);
     for pattern in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let pattern = separators(pattern);
         let pattern = pattern.trim_end_matches('/');
         let anchored = pattern.starts_with("./") || pattern.starts_with('/');
         let body = pattern.trim_start_matches("./").trim_start_matches('/');
@@ -123,3 +132,15 @@ fn globs(root: &Path, text: &str, exclude: bool) -> Result<Override, GlobError> 
     }
     builder.build().map_err(error)
 }
+
+/// 把 Windows 上用 `\` 分隔的路径规则换成 `/` 分隔；其他系统上 `\` 是 glob 的转义符，原样返回。
+fn separators(pattern: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) {
+        pattern.replace('\\', "/").into()
+    } else {
+        pattern.into()
+    }
+}
+
+#[cfg(test)]
+mod tests;

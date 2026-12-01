@@ -2,8 +2,10 @@
 
 // 格式化设置页的测试用 sh 脚本冒充格式化工具。
 mod appearance;
+mod editor;
 #[cfg(unix)]
 mod format;
+mod git;
 mod search;
 mod shortcuts;
 mod terminal;
@@ -52,7 +54,7 @@ fn dragging_the_title_row_moves_the_card_and_keeps_it_in_the_window() {
         .renderer
         .as_ref()
         .unwrap()
-        .image()
+        .snapshot()
         .unwrap()
         .pixels
         .clone();
@@ -61,7 +63,14 @@ fn dragging_the_title_row_moves_the_card_and_keeps_it_in_the_window() {
             .is_none()
     );
     paint(&mut app);
-    let full = &app.frame.renderer.as_ref().unwrap().image().unwrap().pixels;
+    let full = &app
+        .frame
+        .renderer
+        .as_ref()
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .pixels;
     let differ = (reused.iter().zip(full)).filter(|(a, b)| a != b).count();
     assert_eq!(differ, 0, "拖动时使用快照的画面与完整绘制不同");
 
@@ -110,7 +119,7 @@ fn scrolling_settings_reuses_the_window_below_and_looks_the_same() {
     paint(&mut app);
     assert!(app.settings.scroll_base.is_some());
     let window = app.layout.window;
-    let scale = app.frame.renderer.as_ref().unwrap().scale_factor();
+    let scale = app.frame.renderer.as_ref().unwrap().scale();
     assert!(app.settings_reuses_base(window, scale));
 
     // 之后的帧使用快照，画面与完整绘制相同。
@@ -121,7 +130,7 @@ fn scrolling_settings_reuses_the_window_below_and_looks_the_same() {
         .renderer
         .as_ref()
         .unwrap()
-        .image()
+        .snapshot()
         .unwrap()
         .pixels
         .clone();
@@ -134,7 +143,14 @@ fn scrolling_settings_reuses_the_window_below_and_looks_the_same() {
     assert!(app.settings.scroll_base.is_none());
     assert!(!app.settings_reuses_base(window, scale));
     paint(&mut app);
-    let full = &app.frame.renderer.as_ref().unwrap().image().unwrap().pixels;
+    let full = &app
+        .frame
+        .renderer
+        .as_ref()
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .pixels;
     let differ = (reused.iter().zip(full)).filter(|(a, b)| a != b).count();
     assert_eq!(differ, 0, "使用快照的画面与完整绘制不同");
 
@@ -156,7 +172,7 @@ fn zoom_scales_the_whole_window_in_steps() {
     let mut app = app_with(&dir, false);
     paint(&mut app);
     let window = app.layout.window;
-    let scale = |app: &App| app.frame.renderer.as_ref().unwrap().scale_factor();
+    let scale = |app: &App| app.frame.renderer.as_ref().unwrap().scale();
     let base = scale(&app);
 
     // 放大一档：渲染倍数变大，窗口的逻辑尺寸按比例变小；字号不变。
@@ -217,16 +233,23 @@ fn long_descriptions_wrap_and_make_the_row_taller() {
     let dir = search_folder("settings-wrap");
     let mut app = app_with(&dir, false);
     app.open_settings();
-    app.settings_show_page(SettingsPage::Files);
+    app.settings_show_page(SettingsPage::Editor);
     let row = |app: &App, setting| app.settings_layout().row(setting).unwrap().row;
+    // 这一页说明最长的一项，不依赖具体的文案。
+    let sections = SettingsPage::Editor.sections(&Default::default());
+    let items = sections
+        .iter()
+        .flat_map(|section| section.items.iter().copied());
+    let longest = items
+        .max_by_key(|s| s.description().map_or(0, |d| d.chars().count()))
+        .unwrap();
 
     // 默认大小的窗口中各项说明都放得下一行。
-    assert_eq!(row(&app, Setting::PreviewOnClick).h, SETTINGS_ROW_TALL);
-    assert_eq!(row(&app, Setting::Outline).h, SETTINGS_ROW_TALL);
+    assert_eq!(row(&app, longest).h, SETTINGS_ROW_TALL);
 
     // 放大界面后可用宽度变小：较长的说明折成两行，该行加高一行的行距，不超过上限。
     app.set_zoom(200);
-    let h = row(&app, Setting::PreviewOnClick).h;
+    let h = row(&app, longest).h;
     let most = SETTINGS_ROW_TALL + (SETTINGS_DESC_LINES - 1) as f32 * SETTINGS_DESC_LINE;
     assert!(
         h >= SETTINGS_ROW_TALL + SETTINGS_DESC_LINE && h <= most,
@@ -308,7 +331,8 @@ fn settings_keyboard_walks_every_item_and_adjusts() {
     assert_eq!(app.settings_layout().page, SettingsPage::Keys);
     assert_eq!(app.focus, Focus::KeySearch);
     // 向回走一步，回到模块页最后的远程开关，焦点回到浮层；再往回是终端开关和 Git 开关；再走
-    // 一步，回到终端页的最后一项（macOS 上是「Meta 键」，其他平台是「终端应用优先」）。
+    // 一步是 AI 页的最后一项，走过该页的五项后是终端页的最后一项（macOS 上是「Meta 键」，
+    // 其他平台是「终端应用优先」）。
     app.settings_move(false);
     assert_eq!(app.settings.selected, Setting::RemoteModule);
     assert_eq!(app.focus, Focus::Settings);
@@ -317,6 +341,10 @@ fn settings_keyboard_walks_every_item_and_adjusts() {
     app.settings_move(false);
     assert_eq!(app.settings.selected, Setting::GitModule);
     app.settings_move(false);
+    assert_eq!(app.settings.selected, Setting::AiTimeout);
+    for _ in 0..5 {
+        app.settings_move(false);
+    }
     let last = if cfg!(target_os = "macos") {
         Setting::TerminalOptionAsMeta
     } else {
@@ -348,35 +376,36 @@ fn settings_keyboard_walks_every_item_and_adjusts() {
     app.settings_step(true);
     assert_eq!(app.config.language, None);
 
-    // 浅色主题（「外观」页中模式的下一项）：外观为深色时选一个浅色主题，外观随之切换。深色
-    // 主题：→ 换到下一个，外观回到深色；到头后不再变化。
+    // 浅色主题（「外观」页中模式的下一项）：外观为深色时选一个浅色主题，外观随之切换。隔着
+    // 「新建主题」是深色主题：→ 换到下一个，外观回到深色；到头后不再变化。
     app.settings_show_page(SettingsPage::Appearance);
     app.settings_move(true);
     assert_eq!(app.settings.selected, Setting::LightTheme);
     app.settings_step(true);
     assert_eq!(app.config.light_theme.as_deref(), Some("winc-paper"));
     assert_eq!(app.theme_choice, ThemeChoice::Light);
-    assert!(std::ptr::eq(app.palette, &crate::theme::WINC_PAPER));
+    assert!(appearance::shows_theme(&app, false, 1));
+    app.settings_move(true);
     app.settings_move(true);
     assert_eq!(app.settings.selected, Setting::DarkTheme);
     app.settings_step(true);
     assert_eq!(app.config.dark_theme.as_deref(), Some("winc-slate"));
     assert_eq!(app.theme_choice, ThemeChoice::Dark);
-    assert!(std::ptr::eq(app.palette, &crate::theme::WINC_SLATE));
+    assert!(appearance::shows_theme(&app, true, 1));
     for _ in 0..10 {
         app.settings_step(true);
     }
-    let last = crate::theme::DARK_THEMES.last().unwrap().palette;
-    assert!(std::ptr::eq(app.palette, last));
+    let last = app.themes.list(true).len() - 1;
+    assert!(appearance::shows_theme(&app, true, last));
     // 跟随系统时只换那一种外观的主题，现在的配色不变。
     app.set_theme_choice(ThemeChoice::Auto);
-    let before = app.palette;
+    let before = Arc::clone(&app.palette);
     app.set_named_theme(!before.dark, 3);
-    assert!(std::ptr::eq(app.palette, before));
+    assert!(Arc::ptr_eq(&app.palette, &before));
     for _ in 0..10 {
         app.settings_step(false);
     }
-    assert!(std::ptr::eq(app.palette, &crate::theme::WINC_NIGHT));
+    assert!(appearance::shows_theme(&app, true, 0));
 
     // 编辑器字号（「编辑器」页的第二项）：→ 加 1；到达上限后不再变化，对应一侧的按钮变淡。
     app.settings_show_page(SettingsPage::Editor);
@@ -450,13 +479,26 @@ fn settings_pages_are_listed_on_the_left() {
         .map(|&(page, _)| page)
         .collect();
     let expected: Vec<SettingsPage> = (SettingsPage::ALL.into_iter())
-        .filter(|&page| !matches!(page, SettingsPage::Terminal | SettingsPage::Git))
+        .filter(|&page| {
+            !matches!(
+                page,
+                SettingsPage::Terminal | SettingsPage::Git | SettingsPage::Remote
+            )
+        })
         .collect();
     assert_eq!(pages, expected);
 
     // 分类栏列出每一页，每页只放属于该页的设置项；所有页合起来恰好是全部设置，不遗漏也不重复。
+    // 「记住 SSH 密码」默认关闭，只在远程页中列出。
+    assert!(!app.switch_on(Setting::RemoteRememberPasswords));
+    assert_eq!(
+        Setting::RemoteRememberPasswords.page(),
+        SettingsPage::Remote
+    );
+
     app.config.terminal_enabled = Some(true);
     app.config.git_enabled = Some(true);
+    app.config.remote_enabled = Some(true);
     let layout = app.settings_layout();
     assert_eq!(layout.pages.len(), SettingsPage::ALL.len());
     for &(_, row) in &layout.pages {
@@ -470,11 +512,12 @@ fn settings_pages_are_listed_on_the_left() {
             listed: &app.settings.listed,
             terminal: 1.0,
             git: 1.0,
+            remote: 1.0,
             editing: None,
             scroll: 0.0,
             offset: (0.0, 0.0),
         };
-        let layout = SettingsLayout::compute(app.layout.window, &view, &mut |_| 0.0);
+        let layout = SettingsLayout::compute(app.layout.window, &view, &app.themes, &mut |_| 0.0);
         for row in &layout.rows {
             assert_eq!(row.setting.page(), page);
             // 分组下方的文字按钮（添加语言）不在分组内，其余设置项都在分组内。
@@ -634,8 +677,7 @@ pub(super) fn format_settings_app(name: &str, dark: bool) -> (App, PathBuf) {
 #[test]
 fn scrolled_rows_stay_under_the_header() {
     let (mut app, dir) = format_settings_app("settings-scroll-clip", false);
-    app.frame.renderer =
-        Some(Renderer::offscreen(820.0, 420.0, SCALE, app.palette.frame_bg, None, None).unwrap());
+    app.frame.renderer = Some(offscreen(&app, (820.0, 420.0), SCALE));
     app.config.format_commands.insert(
         "python".to_owned(),
         "black --quiet --stdin-filename {file} -".to_owned(),
@@ -654,7 +696,7 @@ fn scrolled_rows_stay_under_the_header() {
 
     // 标题下沿的一条像素带（标题文字和关闭按钮下方）只应有底色。
     let layout = app.settings_layout();
-    let image = app.frame.renderer.as_ref().unwrap().image().unwrap();
+    let image = app.frame.renderer.as_ref().unwrap().snapshot().unwrap();
     let px = |x: f32, y: f32| {
         let (x, y) = ((x * SCALE) as u32, (y * SCALE) as u32);
         image.pixels[(y * image.width + x) as usize]
@@ -888,6 +930,11 @@ fn the_about_page_shows_the_version_and_the_update_state() {
     paint(&mut app);
     // 最后一页是「关于」：版本号、更新状态和「检查更新」；定时检查的开关在「通用」页。
     assert_eq!(SettingsPage::ALL.last(), Some(&SettingsPage::About));
+    assert_eq!(
+        app.settings_layout().footer,
+        None,
+        "只有「关于」页有版权声明"
+    );
     click_part(&mut app, SettingsPart::Page(SettingsPage::About));
     paint(&mut app);
     let layout = app.settings_layout();
@@ -895,22 +942,32 @@ fn the_about_page_shows_the_version_and_the_update_state() {
         assert!(layout.row(setting).is_some(), "{setting:?}");
     }
     assert_eq!(Setting::CheckUpdates.page(), SettingsPage::General);
-    // 顶部是产品信息：图标、名称和版本号；点击版本号复制到剪贴板，点击图标没有反应。
+    // 顶部是产品信息：图标、名称和版本号；点击版本号复制版本信息，点击图标没有反应。
     let row = layout.row(Setting::Version).unwrap().row;
     let parts = crate::layout::ProductParts::new(row);
     let center = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
     let (x, y) = center(parts.version);
     assert_eq!(
-        layout.part_at(x, y),
+        layout.part_at(x, y, &app.themes),
         Some(SettingsPart::Copy(Setting::Version))
     );
     let (x, y) = center(parts.logo);
-    assert_eq!(layout.part_at(x, y), None);
-    click_part(&mut app, SettingsPart::Copy(Setting::Version));
+    assert_eq!(layout.part_at(x, y, &app.themes), None);
+    // 页面最下方是版权与许可声明，在最后一组之下，不可点击。
+    let footer = layout.footer.unwrap();
+    assert!(footer.y > layout.groups.last().unwrap().bottom());
+    let (x, y) = center(footer);
+    assert_eq!(layout.part_at(x, y, &app.themes), None);
     assert_eq!(
-        app.clipboard.copied.as_deref(),
-        Some(&*crate::layout::version_label())
+        crate::layout::legal_line(),
+        "© 2026 Chenyme 和 DEEIX AI · 以 GPL-3.0-or-later 发布，不提供任何担保"
     );
+    click_part(&mut app, SettingsPart::Copy(Setting::Version));
+    let copied = app.clipboard.copied.clone().unwrap();
+    let first = format!("Winc {}", crate::layout::version_label());
+    assert_eq!(copied.lines().next(), Some(first.as_str()));
+    assert_eq!(copied.lines().count(), 2, "第二行是系统");
+    assert_eq!(app.status.message.as_deref(), Some("已复制版本信息"));
     assert_eq!(app.settings.selected, Setting::Version);
 
     // 当前版本不检查更新时按钮点击没有反应；能检查时点击交给 Sparkle（测试里不启用）。
@@ -994,7 +1051,7 @@ fn the_about_page_links_out_and_hides_unavailable_updates() {
     assert_eq!(value(Setting::Website), "winc.si");
     assert_eq!(value(Setting::Repository), "DEEIX-AI/Winc");
     assert_eq!(value(Setting::Community), "t.me/deeix_chat");
-    assert_eq!(value(Setting::License), "Apache-2.0");
+    assert_eq!(value(Setting::License), "GPL-3.0-or-later");
     assert_eq!(
         about_link(Setting::License).as_deref(),
         Some("https://github.com/DEEIX-AI/Winc/blob/HEAD/LICENSE")
@@ -1038,12 +1095,12 @@ fn line_numbers_and_the_status_bar_can_be_hidden() {
     );
     assert!(!app.hits.status.is_empty());
 
-    // 行号：行号栏变窄，文字区域变宽，折叠箭头和书签的空白还在。
+    // 隐藏行号后只保留改动标记栏，文字区域变宽。
     assert!(app.switch_on(Setting::LineNumbers));
     assert!(app.run_action(crate::keymap::Action::ToggleLineNumbers));
     assert!(!app.switch_on(Setting::LineNumbers));
     assert_eq!(app.config.line_numbers, Some(false));
-    assert_eq!(app.layout.gutter.w, 2.0 * crate::theme::GUTTER_PADDING);
+    assert_eq!(app.layout.gutter.w, crate::theme::GUTTER_MARK_STRIP);
     assert!(app.layout.gutter.w < gutter);
     assert!(app.layout.text.w > text);
     paint(&mut app);
@@ -1061,7 +1118,7 @@ fn line_numbers_and_the_status_bar_can_be_hidden() {
     // 短提示本来显示在状态栏上，隐藏后改到右上角。
     app.flash("copied");
     assert_eq!(app.status.message, None);
-    assert_eq!(app.notice.text.as_deref(), Some("copied"));
+    assert_eq!(app.notices.text(), Some("copied"));
 
     // 命令面板能把它们打开回来。
     assert!(app.run_action(crate::keymap::Action::ToggleStatusBar));
@@ -1182,67 +1239,6 @@ fn smooth_caret_movement_lists_its_modes() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// 「Git」页只在 Git 模块开启时列出，放着 Git 的选项；停在该页时关闭模块，改到模块页。
-#[test]
-fn the_git_page_is_listed_only_when_the_module_is_on() {
-    let dir = sample_folder("settings-git-page");
-    let mut app = app_with(&dir.join("short.rs"), false);
-    app.open_settings();
-    let listed = |app: &App| {
-        (app.settings_layout().pages.iter()).any(|&(page, _)| page == SettingsPage::Git)
-    };
-    assert!(!listed(&app));
-    assert_eq!(Setting::GitConfirmPush.page(), SettingsPage::Git);
-    assert_eq!(Setting::DiffInline.page(), SettingsPage::Git);
-
-    // 在模块页开启后立即列出，「显示暂存区」「推送前确认」与「单栏差异视图」在该页。
-    app.settings_toggle(Setting::GitModule);
-    assert!(listed(&app));
-    app.settings_show_page(SettingsPage::Git);
-    let rows: Vec<Setting> = (app.settings_layout().rows.iter())
-        .map(|row| row.setting)
-        .collect();
-    let expected = [
-        Setting::GitPath,
-        Setting::GitOpenWorktree,
-        Setting::GitStagingArea,
-        Setting::GitTree,
-        Setting::GitCombinedDiff,
-        Setting::DiffInline,
-        Setting::DiffCollapse,
-        Setting::GitInlineBlame,
-        Setting::GitPullMode,
-        Setting::GitConfirmPush,
-        Setting::GitRememberCredentials,
-        Setting::GitAutoFetch,
-    ];
-    assert_eq!(rows, expected);
-    // 代理不只管 Git：放在「通用」页的更新旁边，关掉 Git 模块也找得到。
-    assert_eq!(Setting::SystemProxy.page(), SettingsPage::General);
-    // 「树形显示更改」与提交视图「⋯」菜单里的是同一个开关，记在状态文件里。
-    assert!(app.git.commit.flat() && !app.switch_on(Setting::GitTree));
-    app.settings_toggle(Setting::GitTree);
-    assert!(!app.git.commit.flat() && app.state.commit_tree);
-    assert!(app.switch_on(Setting::GitTree));
-    app.settings_toggle(Setting::GitTree);
-    assert!(app.git.commit.flat() && !app.state.commit_tree);
-    // 配置文件中打开「暂存区布局」后，提交视图随之切换。
-    assert!(!app.git.commit.staging());
-    let mut config = app.config.clone();
-    config.git_staging_area = Some(true);
-    app.adopt_config(config);
-    assert!(app.git.commit.staging());
-
-    // 配置文件中关闭 Git 模块：不再列出该页，停在该页时改到模块页。
-    let mut config = app.config.clone();
-    config.git_enabled = Some(false);
-    app.adopt_config(config);
-    assert!(!listed(&app));
-    assert_eq!(app.settings_layout().page, SettingsPage::Modules);
-
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 /// 「关于」页的「更新日志」一行与是否支持应用内更新无关，点击后关闭设置。
 #[test]
 fn the_about_page_opens_the_release_notes() {
@@ -1304,18 +1300,17 @@ fn the_start_page_shows_only_first_time_setup_until_it_is_finished() {
     pick(&mut app, StartAction::Theme);
     let menu = app.overlays.context_menu.as_ref().unwrap();
     assert_eq!(menu.target, MenuTarget::NamedTheme(true));
-    let themes = crate::theme::themes(true);
     let listed: Vec<_> = menu_commands(&app).into_iter().map(|(c, _)| c).collect();
-    let all: Vec<_> = (0..themes.len())
+    let all: Vec<_> = (0..app.themes.list(true).len())
         .map(|i| MenuCommand::NamedTheme(true, i))
         .collect();
     assert_eq!(listed, all);
     assert!(app.menu_checked(MenuCommand::NamedTheme(true, 0)));
     app.run_menu_command(MenuCommand::NamedTheme(true, 2));
     paint(&mut app);
-    assert_eq!(app.config.dark_theme.as_deref(), Some(themes[2].id));
+    assert_eq!(app.theme_slot(true), 2);
     assert_eq!(app.config.light_theme, None);
-    assert_eq!(app.palette.editor_bg, themes[2].palette.editor_bg);
+    assert!(appearance::shows_theme(&app, true, 2));
 
     // 语言：弹出设置中同一个「语言」菜单。
     pick(&mut app, StartAction::Language);
