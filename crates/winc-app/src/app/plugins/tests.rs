@@ -105,6 +105,14 @@ fn large_file_plugins_transform_save_and_undo_in_one_step() {
         assert!(app.notices.top().is_none());
         assert!(text(&app) == expected);
         assert!(app.editor.active().unwrap().is_large());
+        // 转换后从文件后部读取一屏，覆盖真实界面使用的行索引和逐行读取路径。
+        let buffer = app.editor.active().unwrap().text();
+        let first = buffer.line_count() * 3 / 4;
+        let converted_line = line.trim_end().replace('體', "体");
+        for row in first..first + 80 {
+            assert_eq!(buffer.line_content(row).slice(), converted_line);
+            assert_eq!(buffer.line_of(buffer.line_start(row)), row);
+        }
         // 保存后仍使用磁盘分段存储，撤销需要恢复之前的全部原文和选区。
         app.editor.active_mut().unwrap().save().unwrap();
         assert!(std::fs::read_to_string(&path).unwrap() == expected);

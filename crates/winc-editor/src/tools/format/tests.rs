@@ -699,6 +699,42 @@ fn fixers_are_only_picked_when_the_project_uses_them() {
     );
 }
 
+#[test]
+fn transforms_map_all_cursors_and_keep_the_primary_on_undo() {
+    use crate::{Command, DocumentId};
+
+    let old = "头\n  alpha(x)\n  beta(y)\n尾\n";
+    let new = "头\n    alpha(x)\n    beta(y)\n尾\n";
+    let pos = |text: &str, needle: &str| text[..text.find(needle).unwrap()].chars().count();
+    let selections = |text: &str| {
+        vec![
+            Selection::new(pos(text, "alpha") + 5, pos(text, "alpha")),
+            Selection::point(pos(text, "beta") + 1),
+            Selection::point(text.chars().count()),
+        ]
+    };
+    let mut doc = Document::from_text(DocumentId(1), old);
+    doc.set_selections(selections(old), 1);
+    let top = doc.apply_transformed(
+        doc.revision,
+        vec![Change {
+            start: 0,
+            removed: old.into(),
+            inserted: new.into(),
+        }],
+        pos(old, "尾"),
+    );
+    assert_eq!(top, Some(pos(new, "尾")));
+    assert_eq!(doc.selections(), (selections(new), 1));
+    assert_eq!(doc.text_range(0, usize::MAX).unwrap(), new);
+    doc.execute(Command::Undo, 10, 4);
+    assert_eq!(doc.selections(), (selections(old), 1));
+    assert_eq!(doc.text_range(0, usize::MAX).unwrap(), old);
+    doc.execute(Command::Redo, 10, 4);
+    assert_eq!(doc.selections(), (selections(new), 1));
+    assert_eq!(doc.text_range(0, usize::MAX).unwrap(), new);
+}
+
 /// 为每种语言选择格式化工具和修复工具，返回各次选择结果的完整描述。
 fn plan_everything(
     mut plan: impl FnMut(Task, &Language) -> Result<Plan, FormatError>,

@@ -4,10 +4,12 @@
 //! 检查点向后读取少量字节。编辑记录为对原文件和新增缓冲的片段引用，原文件本身不被修改。
 //! 存在超长行时只读打开。
 
+mod added;
 mod lines;
 mod original;
 mod utf8;
 
+use added::Added;
 use original::*;
 pub(crate) use utf8::*;
 
@@ -70,10 +72,10 @@ struct Piece {
     bytes: u64,
     chars: u64,
     newlines: u64,
-    /// 片段起点在原文件中的字符偏移，用来查行索引，仅对原文件的片段有意义。
-    orig_char: u64,
-    /// 片段起点在原文件中的行号（从 0 起），用途同 `orig_char`。
-    orig_line: u64,
+    /// 片段起点在来源（原文件或新增缓冲）中的字符偏移，用来查索引。
+    source_char: u64,
+    /// 片段起点在来源中的行号（从 0 起），用途同 `source_char`。
+    source_line: u64,
 }
 
 /// 文本中的一个位置：第 `piece` 个片段（从 0 起）内的第 `offset` 个字节。
@@ -92,7 +94,7 @@ struct Loc {
 pub struct LargeText {
     original: Original,
     /// 新增缓冲：插入的文字都追加在这里，只增不减。
-    added: String,
+    added: Added,
     pieces: Vec<Piece>,
     /// `chars_before[i]`、`lines_before[i]` 是前 `i` 个片段的字符数和换行数，比片段多一项。
     chars_before: Vec<u64>,
@@ -141,8 +143,8 @@ impl LargeText {
                 bytes: original.len,
                 chars: original.chars,
                 newlines: original.newlines,
-                orig_char: 0,
-                orig_line: 0,
+                source_char: 0,
+                source_line: 0,
             }]
         } else {
             Vec::new()
@@ -150,7 +152,7 @@ impl LargeText {
 
         let mut text = LargeText {
             original,
-            added: String::new(),
+            added: Added::default(),
             pieces,
             chars_before: Vec::new(),
             lines_before: Vec::new(),
@@ -212,7 +214,7 @@ impl LargeText {
             [p] => p.source == Source::Original && p.start == 0 && p.bytes == self.original.len,
             _ => false,
         };
-        if !only_original || !self.added.is_empty() {
+        if !only_original || !self.added.text.is_empty() {
             return None;
         }
         let metadata = self.original.file.metadata().ok()?;
@@ -297,8 +299,8 @@ impl LargeText {
             bytes: original.len,
             chars: original.chars,
             newlines: original.newlines,
-            orig_char: 0,
-            orig_line: 0,
+            source_char: 0,
+            source_line: 0,
         }];
         self.rebuild();
         Some(added_chars)
@@ -412,7 +414,7 @@ impl LargeText {
     }
 
     fn added_bytes(&self, p: &Piece) -> &[u8] {
-        &self.added.as_bytes()[p.start as usize..(p.start + p.bytes) as usize]
+        &self.added.text.as_bytes()[p.start as usize..(p.start + p.bytes) as usize]
     }
 
     /// 返回包含第 `char` 个字符的片段的序号。
@@ -429,23 +431,14 @@ impl LargeText {
 
     /// 返回片段 `p` 中第 `c` 个字符的（片段内字节偏移，之前的换行数）。
     fn cut_point(&self, p: &Piece, c: u64) -> (u64, u64) {
-        match p.source {
-            Source::Original => {
-                let (byte, line) = self.original.locate_char(p.orig_char + c);
-                (
-                    byte.saturating_sub(p.start).min(p.bytes),
-                    line.saturating_sub(p.orig_line),
-                )
-            }
-            Source::Added => {
-                let bytes = self.added_bytes(p);
-                let b = byte_of_char(bytes, c as usize);
-                (
-                    b as u64,
-                    memchr::memchr_iter(b'\n', &bytes[..b]).count() as u64,
-                )
-            }
-        }
+        let (byte, line) = match p.source {
+            Source::Original => self.original.locate_char(p.source_char + c),
+            Source::Added => self.added.locate_char(p.source_char + c),
+        };
+        (
+            byte.saturating_sub(p.start).min(p.bytes),
+            line.saturating_sub(p.source_line),
+        )
     }
 
     /// 返回第 `char` 个字符所在的位置；`char` 不小于总字符数时返回文本末尾。
@@ -481,22 +474,12 @@ impl LargeText {
         let k = line - self.lines_before[i];
         let p = &self.pieces[i];
 
-        let (offset, chars) = match p.source {
-            Source::Original => {
-                let (byte, char) = self.original.locate_line(p.orig_line + k);
-                (
-                    byte.saturating_sub(p.start),
-                    char.saturating_sub(p.orig_char),
-                )
-            }
-            Source::Added => {
-                let bytes = self.added_bytes(p);
-                let at = memchr::memchr_iter(b'\n', bytes)
-                    .nth(k as usize - 1)
-                    .expect("片段里有这么多换行");
-                (at as u64 + 1, char_count(&bytes[..=at]))
-            }
+        let (byte, char) = match p.source {
+            Source::Original => self.original.locate_line(p.source_line + k),
+            Source::Added => self.added.locate_line(p.source_line + k),
         };
+        let offset = byte.saturating_sub(p.start);
+        let chars = char.saturating_sub(p.source_char);
 
         let loc = if offset >= p.bytes {
             Loc {
@@ -523,8 +506,16 @@ impl LargeText {
                 Source::Added => {
                     let bytes = self.added_bytes(p);
 
-                    if f(&bytes[offset as usize..]).is_break() {
-                        return;
+                    // 新增片段可能是整篇转换结果，也要分块，避免只取一行就校验整篇 UTF-8。
+                    while offset < p.bytes {
+                        let start = offset as usize;
+                        let end = (start + size).min(bytes.len());
+                        let take = complete_prefix(&bytes[start..end]);
+                        if f(&bytes[start..start + take]).is_break() {
+                            return;
+                        }
+                        offset += take as u64;
+                        size = (size * 2).min(CHUNK);
                     }
                 }
                 Source::Original => {
@@ -644,8 +635,8 @@ impl LargeText {
             bytes: p.bytes - offset,
             chars: p.chars - c,
             newlines: p.newlines - newlines,
-            orig_char: p.orig_char + c,
-            orig_line: p.orig_line + newlines,
+            source_char: p.source_char + c,
+            source_line: p.source_line + newlines,
             ..p
         };
         (left, right)
@@ -698,17 +689,7 @@ impl LargeText {
 
     /// 把 `text` 写入新增缓冲，返回指向这段文字的片段。
     fn add(&mut self, text: &str) -> Piece {
-        let piece = Piece {
-            source: Source::Added,
-            start: self.added.len() as u64,
-            bytes: text.len() as u64,
-            chars: text.chars().count() as u64,
-            newlines: memchr::memchr_iter(b'\n', text.as_bytes()).count() as u64,
-            orig_char: 0,
-            orig_line: 0,
-        };
-        self.added.push_str(text);
-        piece
+        self.added.append(text)
     }
 
     fn delete(&mut self, from: u64, to: u64) {

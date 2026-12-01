@@ -1173,17 +1173,17 @@ impl Document {
         }
 
         let before = self.selection;
-        // `map_positions` 按输入的数量返回位置，因此这里正好取到三个。
-        let mapped = diff::map_positions(&changes, &[before.anchor, before.head, top]);
-        let after = Selection::new(mapped[0], mapped[1]);
-        // Background transforms preserve every cursor in the same undo transaction.
         let extra_before = self.extra_selections().to_vec();
-        let extra_after = extra_before
+        // 一次映射所有光标和滚动位置，共用新旧文本的行对应关系；多选区不再逐个重算整篇差异。
+        let mut positions = vec![before.anchor, before.head, top];
+        positions.extend(extra_before.iter().flat_map(|s| [s.anchor, s.head]));
+        let mapped = diff::map_positions(&changes, &positions);
+        let after = Selection::new(mapped[0], mapped[1]);
+        let extra_after = mapped[3..]
+            .as_chunks::<2>()
+            .0
             .iter()
-            .map(|selection| {
-                let positions = diff::map_positions(&changes, &[selection.anchor, selection.head]);
-                Selection::new(positions[0], positions[1])
-            })
+            .map(|&[anchor, head]| Selection::new(anchor, head))
             .collect();
         let mut transaction = Transaction::new(changes, before, after, EditKind::Other);
         transaction.extra_before = extra_before;
