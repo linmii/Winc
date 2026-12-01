@@ -64,15 +64,16 @@ The workflow also supports `workflow_dispatch`; GitHub's manual-run button requi
 workflow file on the repository's default branch. The mirror branches do not carry this custom
 workflow, so use the push trigger while the default branch is `dev` or `main`.
 
-For local packaging, build the Windows programs, WSL watcher and all six remote servers as in
-the workflow. Run `cargo xtask server` on Windows to build the Linux and Windows servers, and
-`cargo xtask server darwin` on macOS for the two macOS servers. Copy the macOS outputs into
-`target/remote-server/` on Windows; the workflow transfers them from its macOS job automatically.
-Fetch the pinned console host, then run (PowerShell 7):
+The custom workflow runs only on Windows. It includes the Linux and Windows remote servers,
+but does not build or bundle macOS remote servers. Connecting to a macOS host requires supplying
+the matching `winc-server-Darwin-*` binary beside `winc.exe` separately.
+
+For local packaging, build the Windows programs and WSL watcher as in the workflow, run
+`cargo xtask server linux windows`, and fetch the pinned console host. Then run (PowerShell 7):
 
 ```powershell
-./release/windows/package.ps1 -Phase portable
-./release/windows/verify-portable.ps1 -Archive "target/x86_64-pc-windows-msvc/release/bundle/portable/Winc-<version>-windows-x64-portable.zip"
+./release/windows/package.ps1 -Phase portable -SkipMacosServers
+./release/windows/verify-portable.ps1 -Archive "target/x86_64-pc-windows-msvc/release/bundle/portable/Winc-<version>-windows-x64-portable.zip" -SkipMacosServers
 ```
 
 Keep final ZIPs under `release/out/` before removing `target/`. The portable profile lives in

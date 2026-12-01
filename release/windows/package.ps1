@@ -1,9 +1,11 @@
 param(
     [Parameter(Mandatory)][ValidateSet('installers', 'portable')][string]$Phase,
-    [string]$Target = 'x86_64-pc-windows-msvc'
+    [string]$Target = 'x86_64-pc-windows-msvc',
+    [switch]$SkipMacosServers
 )
 $ErrorActionPreference = 'Stop'
 if ($Target -ne 'x86_64-pc-windows-msvc') { throw "unsupported Windows target: $Target" }
+if ($SkipMacosServers -and $Phase -ne 'portable') { throw 'SkipMacosServers is only supported for portable packages' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $version = (& node "$PSScriptRoot/../common/version.mjs").Trim()
 if ($LASTEXITCODE -ne 0) { throw 'cannot read the VERSION file' }
@@ -30,6 +32,8 @@ Copy-Item "$PSScriptRoot/icons/*.ico" "$stage/icons" -Force
 Copy-Item "$root/target/x86_64-unknown-linux-musl/release/winc-watch" $stage -Force
 # The remote server for each host system, uploaded to hosts on connection.
 $servers = @('winc-server-Linux-x86_64', 'winc-server-Linux-aarch64', 'winc-server-Darwin-arm64', 'winc-server-Darwin-x86_64', 'winc-server-Windows-x86_64', 'winc-server-Windows-aarch64')
+# Explicitly exclude macOS even when an older local build left its servers behind.
+if ($SkipMacosServers) { $servers = @($servers | Where-Object { $_ -notlike 'winc-server-Darwin-*' }) }
 foreach ($name in $servers) {
     if (-not (Test-Path "$root/target/remote-server/$name")) { throw "missing $name" }
     Copy-Item "$root/target/remote-server/$name" $stage -Force
@@ -43,7 +47,10 @@ if ($Phase -eq 'portable') {
     Copy-Item "$PSScriptRoot/portable-data-readme.txt" "$stage/data/README.txt" -Force
     # Plugin packages are maintained and distributed separately by Winc-plugin.
     # Enumerate the files: installer markers never enter a portable archive.
-    Compress-Archive -Path "$stage/winc.exe", "$stage/winc-pty.exe", "$stage/conpty.dll", "$stage/OpenConsole.exe", "$stage/winc-watch", "$stage/winc-server-Linux-x86_64", "$stage/winc-server-Linux-aarch64", "$stage/winc-server-Darwin-arm64", "$stage/winc-server-Darwin-x86_64", "$stage/winc-server-Windows-x86_64", "$stage/winc-server-Windows-aarch64", "$stage/bin", "$stage/data", "$stage/LICENSE", "$stage/NOTICE", "$stage/winc.ico" -DestinationPath "$portable/$stem-portable.zip" -Force
+    $portableFiles = @('winc.exe', 'winc-pty.exe', 'conpty.dll', 'OpenConsole.exe', 'winc-watch',
+        'bin', 'data', 'LICENSE', 'NOTICE', 'winc.ico') + $servers
+    $portablePaths = @($portableFiles | ForEach-Object { Join-Path $stage $_ })
+    Compress-Archive -Path $portablePaths -DestinationPath "$portable/$stem-portable.zip" -Force
     return
 }
 
