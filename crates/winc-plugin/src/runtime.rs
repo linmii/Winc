@@ -12,8 +12,9 @@ use crate::Error;
 
 pub(crate) type Resources = Arc<BTreeMap<String, ImmutableString>>;
 
-/// Maximum UTF-8 bytes accepted or returned by one text transformation (8 MiB).
-pub const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum UTF-8 bytes accepted or returned by one text transformation (64 MiB).
+/// Count decoded text, rather than the source file's size in its original encoding.
+pub const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Immutable invocation data. Positions and document identities stay in the application.
 #[derive(Debug, Clone)]
@@ -74,7 +75,11 @@ pub(crate) fn execute(
     resources: Resources,
 ) -> Result<String, Error> {
     if input.text.len() > MAX_TEXT_BYTES {
-        return Err(Error("Plugin input exceeds 8 MiB".into()));
+        return Err(Error(format!(
+            "Plugin input is {} UTF-8 bytes; the limit is {} MiB",
+            input.text.len(),
+            MAX_TEXT_BYTES / (1024 * 1024)
+        )));
     }
     let mut settings = Map::new();
     for (key, value) in options {
@@ -107,7 +112,11 @@ pub(crate) fn execute(
         .try_cast::<ImmutableString>()
         .ok_or_else(|| Error("A text plugin must return a string".into()))?;
     if result.len() > MAX_TEXT_BYTES {
-        return Err(Error("Plugin output exceeds 8 MiB".into()));
+        return Err(Error(format!(
+            "Plugin output is {} UTF-8 bytes; the limit is {} MiB",
+            result.len(),
+            MAX_TEXT_BYTES / (1024 * 1024)
+        )));
     }
     Ok(result.to_string())
 }

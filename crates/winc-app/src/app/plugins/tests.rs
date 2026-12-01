@@ -135,6 +135,101 @@ fn plugin_command_transforms_and_undoes_the_document() {
 }
 
 #[test]
+fn plugins_transform_more_than_eight_mib_and_undo_once() {
+    let line = "甲乙丙丁\n";
+    let original = line.repeat((8 << 20) / line.len() + 1);
+    for selected in [false, true] {
+        let (mut app, _dir, action) = test_app_with_script(&original, r#""转换\n" + text"#);
+        if selected {
+            let doc = app.editor.active_mut().unwrap();
+            doc.set_selections(vec![Selection::new(0, doc.text().end_pos())], 0);
+        }
+        let selections = app.editor.active().unwrap().selections();
+        assert!(app.run_action(action));
+        let transformed = text(&app);
+        assert_eq!(transformed.strip_prefix("转换\n"), Some(original.as_str()));
+        app.run(Command::Undo);
+        assert!(text(&app) == original);
+        assert_eq!(app.editor.active().unwrap().selections(), selections);
+    }
+}
+
+#[test]
+fn oversized_plugin_input_reports_utf8_bytes_without_changing_text() {
+    let original = "甲".repeat(winc_plugin::MAX_TEXT_BYTES / 3) + "ab";
+    let (mut app, _dir, action) = test_app_with_script(&original, r#""changed""#);
+    assert!(app.run_action(action));
+    assert!(app.plugins.running.is_none());
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.text().end_pos(), original.chars().count());
+    assert_eq!(doc.text_range(0, 1).unwrap(), "甲");
+    assert_eq!(
+        app.notices.top().unwrap().text,
+        t!(
+            "plugin-input-text-limit",
+            bytes = original.len(),
+            limit = winc_plugin::MAX_TEXT_BYTES / (1024 * 1024)
+        )
+    );
+}
+
+#[test]
+fn plugin_selection_limit_reports_count_and_accepts_exactly_256() {
+    for count in [MAX_PLUGIN_SELECTIONS, MAX_PLUGIN_SELECTIONS + 1] {
+        let original = "a\n".repeat(count);
+        let (mut app, _dir, action) = test_app(&original);
+        // 留出未选中的换行，避免相邻选区合并后无法覆盖数量限制。
+        app.editor.active_mut().unwrap().set_selections(
+            (0..count)
+                .map(|i| Selection::new(i * 2, i * 2 + 1))
+                .collect(),
+            0,
+        );
+        assert!(app.run_action(action));
+        if count == MAX_PLUGIN_SELECTIONS {
+            assert_eq!(text(&app), "A\n".repeat(count));
+        } else {
+            assert_eq!(text(&app), original);
+            assert_eq!(
+                app.notices.top().unwrap().text,
+                t!(
+                    "plugin-input-selection-limit",
+                    count = count,
+                    limit = MAX_PLUGIN_SELECTIONS
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn plugin_output_limit_counts_all_selections_and_applies_nothing_on_failure() {
+    // 每个选区的输出都小于 64 MiB，但总输出超限时必须保留原文。
+    let line = "甲".repeat(64) + "\n";
+    let part = line.repeat(winc_plugin::MAX_TEXT_BYTES / 4 / line.len() + 1);
+    let original = format!("{part}|{part}");
+    let end = part.chars().count();
+    let (mut app, _dir, action) = test_app_with_script(&original, "text + text");
+    app.editor.active_mut().unwrap().set_selections(
+        vec![Selection::new(0, end), Selection::new(end + 1, end * 2 + 1)],
+        0,
+    );
+    let selections = app.editor.active().unwrap().selections();
+    assert!(app.run_action(action));
+    assert!(text(&app) == original);
+    assert_eq!(app.editor.active().unwrap().selections(), selections);
+    let error = t!(
+        "plugin-output-text-limit",
+        bytes = part.len() * 4,
+        limit = winc_plugin::MAX_TEXT_BYTES / (1024 * 1024)
+    );
+    assert_eq!(
+        app.notices.top().unwrap().text,
+        t!("plugin-error", error = error)
+    );
+}
+
+#[test]
 fn empty_plugin_output_leaves_one_editor_line_and_can_be_undone() {
     for ending in ["\n", "\r\n", "\r"] {
         for select_all in [false, true] {

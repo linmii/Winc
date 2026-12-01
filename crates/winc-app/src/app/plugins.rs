@@ -10,6 +10,9 @@ use super::input::context_menu::{MenuEntry, MenuTarget};
 use super::*;
 use crate::keymap;
 
+/// Merged, nonempty ranges processed by one plugin operation.
+const MAX_PLUGIN_SELECTIONS: usize = 256;
+
 /// Per-window jobs; package metadata and command handles are shared between windows.
 pub(crate) struct Plugins {
     channel: (mpsc::Sender<Outcome>, mpsc::Receiver<Outcome>),
@@ -255,8 +258,27 @@ impl App {
             .iter()
             .map(|r| sent.slice(r.clone()).len_bytes())
             .sum();
-        if bytes > winc_plugin::MAX_TEXT_BYTES || merged.len() > 256 {
-            self.notify(NoticeKind::Warning, t!("plugin-input-limit"));
+        // Count decoded UTF-8 bytes, and report text and selection limits separately.
+        if bytes > winc_plugin::MAX_TEXT_BYTES {
+            self.notify(
+                NoticeKind::Warning,
+                t!(
+                    "plugin-input-text-limit",
+                    bytes = bytes,
+                    limit = winc_plugin::MAX_TEXT_BYTES / (1024 * 1024)
+                ),
+            );
+            return;
+        }
+        if merged.len() > MAX_PLUGIN_SELECTIONS {
+            self.notify(
+                NoticeKind::Warning,
+                t!(
+                    "plugin-input-selection-limit",
+                    count = merged.len(),
+                    limit = MAX_PLUGIN_SELECTIONS
+                ),
+            );
             return;
         }
         let title = keymap::Action::Plugin(slot).title().into_owned();
@@ -294,7 +316,11 @@ impl App {
                         .map_err(|e| e.to_string())?;
                     total += inserted.len();
                     if total > winc_plugin::MAX_TEXT_BYTES {
-                        return Err("Plugin output exceeds 8 MiB".into());
+                        return Err(t!(
+                            "plugin-output-text-limit",
+                            bytes = total,
+                            limit = winc_plugin::MAX_TEXT_BYTES / (1024 * 1024)
+                        ));
                     }
                     if inserted != removed {
                         changes.push(Change {

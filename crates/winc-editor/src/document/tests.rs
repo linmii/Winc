@@ -765,18 +765,71 @@ fn large_files_edit_save_and_undo() {
     assert_eq!(doc.text().pos_to_line_col(start), (1, 3));
     assert_eq!(doc.text_range(start, end).unwrap(), "status");
 
-    // 选区超过 `EDIT_LIMIT`：拒绝编辑，但撤销不受限制。
-    doc.selection = Selection::new(0, doc.text().end_pos());
-    assert!(doc.edit_blocked(&Command::Delete { word: false }).is_some());
-    assert!(doc.edit_blocked(&Command::Undo).is_none());
-    // 超过上限的选区不是主选区（主选区为光标）时同样拒绝。
-    let end = doc.text().end_pos();
-    doc.set_selections(vec![Selection::new(0, end - 1), Selection::point(end)], 1);
-    assert_eq!(doc.selection, Selection::point(end));
-    assert!(doc.edit_blocked(&Command::Delete { word: false }).is_some());
-    doc.set_selections(vec![Selection::point(0), Selection::point(end)], 1);
-    assert!(doc.edit_blocked(&Command::Delete { word: false }).is_none());
+    // 超过旧的 16 MiB 上限后，磁盘分段存储也应支持整段删除、替换和撤销。
+    assert_large_selection_edits(&mut doc, &line.repeat(count));
     fs::remove_dir_all(&dir).unwrap();
+}
+
+fn assert_large_selection_edits(doc: &mut Document, original: &str) {
+    assert!(original.len() > 16 << 20);
+    for (command, expected) in [
+        (Command::Delete { word: false }, ""),
+        (Command::Insert("替换后的文字\n".into()), "替换后的文字\n"),
+    ] {
+        let selection = Selection::new(0, doc.text().end_pos());
+        doc.set_selections(vec![selection], 0);
+        assert!(doc.edit_blocked(&command).is_none());
+        doc.execute(command, 10, 4);
+        assert_eq!(doc.text_range(0, usize::MAX).unwrap(), expected);
+        doc.execute(Command::Undo, 10, 4);
+        assert!(doc.text_range(0, usize::MAX).unwrap() == original);
+        assert_eq!(doc.selection, selection);
+        doc.execute(Command::Redo, 10, 4);
+        assert_eq!(doc.text_range(0, usize::MAX).unwrap(), expected);
+        doc.execute(Command::Undo, 10, 4);
+        assert!(doc.text_range(0, usize::MAX).unwrap() == original);
+    }
+}
+
+#[test]
+fn large_rope_selections_can_be_deleted_replaced_and_undone() {
+    let line = "甲乙丙丁中文文本\n";
+    let original = line.repeat((16 << 20) / line.len() + 1);
+    let mut doc = Document::from_text(DocumentId(1), &original);
+    assert!(!doc.is_large());
+    assert_large_selection_edits(&mut doc, &original);
+}
+
+#[test]
+fn edit_limit_counts_utf8_bytes_across_all_selections() {
+    // 多字节文本防止误用字符数；末尾留出 ASCII 字符来检查精确的字节边界。
+    let original = "甲".repeat(EDIT_LIMIT as usize / 3) + "abcd";
+    assert_eq!(original.len(), EDIT_LIMIT as usize + 3);
+    let mut doc = Document::from_text(DocumentId(1), &original);
+    let end = doc.text().end_pos();
+    for command in [Command::Delete { word: false }, Command::Insert("x".into())] {
+        doc.set_selections(vec![Selection::new(0, end - 3)], 0);
+        assert!(doc.edit_blocked(&command).is_none());
+        doc.set_selections(vec![Selection::new(0, end - 2)], 0);
+        assert_eq!(
+            doc.edit_blocked(&command),
+            Some(t!("editor-selection-too-large-to-edit"))
+        );
+        assert!(doc.edit_blocked(&Command::Undo).is_none());
+        assert!(doc.edit_blocked(&Command::Redo).is_none());
+
+        // 每个选区各自未超限，但总和超限；随后检查非主选区和空光标。
+        doc.set_selections(
+            vec![Selection::new(0, end - 4), Selection::new(end - 2, end)],
+            1,
+        );
+        assert!(doc.edit_blocked(&command).is_some());
+        doc.set_selections(vec![Selection::new(0, end - 1), Selection::point(end)], 1);
+        assert_eq!(doc.selection, Selection::point(end));
+        assert!(doc.edit_blocked(&command).is_some());
+        doc.set_selections(vec![Selection::point(0), Selection::point(end)], 1);
+        assert!(doc.edit_blocked(&command).is_none());
+    }
 }
 
 #[test]
