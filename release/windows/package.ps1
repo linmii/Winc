@@ -4,7 +4,12 @@ param(
     [switch]$SkipMacosServers
 )
 $ErrorActionPreference = 'Stop'
-if ($Target -ne 'x86_64-pc-windows-msvc') { throw "unsupported Windows target: $Target" }
+$targets = @{
+    'x86_64-pc-windows-msvc'  = @{ Platform = 'windows-x64'; WixArch = 'x64'; WatchTarget = 'x86_64-unknown-linux-musl' }
+    'aarch64-pc-windows-msvc' = @{ Platform = 'windows-arm64'; WixArch = 'arm64'; WatchTarget = 'aarch64-unknown-linux-musl' }
+}
+$targetInfo = $targets[$Target]
+if (-not $targetInfo) { throw "unsupported Windows target: $Target" }
 if ($SkipMacosServers -and $Phase -ne 'portable') { throw 'SkipMacosServers is only supported for portable packages' }
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $version = (& node "$PSScriptRoot/../common/version.mjs").Trim()
@@ -13,7 +18,7 @@ $release = "$root/target/$Target/release"
 $bundle = "$release/bundle"
 # A fresh stage prevents previous packages or portable settings from entering this archive.
 $stage = "$bundle/stage-$Phase-$([Guid]::NewGuid().ToString('N'))"
-$stem = "Winc-$version-windows-x64"
+$stem = "Winc-$version-$($targetInfo.Platform)"
 New-Item -ItemType Directory -Force $stage | Out-Null
 foreach ($name in @('winc.exe', 'winc-pty.exe', 'conpty.dll', 'OpenConsole.exe')) {
     if (-not (Test-Path "$release/$name")) { throw "missing $name" }
@@ -29,7 +34,7 @@ Copy-Item "$PSScriptRoot/path.ps1" $stage -Force
 # Document icons for the file types, one per group of types (see installer.nsi).
 New-Item -ItemType Directory -Force "$stage/icons" | Out-Null
 Copy-Item "$PSScriptRoot/icons/*.ico" "$stage/icons" -Force
-Copy-Item "$root/target/x86_64-unknown-linux-musl/release/winc-watch" $stage -Force
+Copy-Item "$root/target/$($targetInfo.WatchTarget)/release/winc-watch" $stage -Force
 # The remote server for each host system, uploaded to hosts on connection.
 $servers = @('winc-server-Linux-x86_64', 'winc-server-Linux-aarch64', 'winc-server-Darwin-arm64', 'winc-server-Darwin-x86_64', 'winc-server-Windows-x86_64', 'winc-server-Windows-aarch64')
 # Explicitly exclude macOS even when an older local build left its servers behind.
@@ -74,7 +79,7 @@ if ($LASTEXITCODE -ne 0) { throw "makensis failed with $LASTEXITCODE" }
 $license = (Get-Content "$root/LICENSE" -Raw).Replace('\', '\\').Replace('{', '\{').Replace('}', '\}').Replace("`r", '').Replace("`n", '\par ')
 [IO.File]::WriteAllText("$stage/license.rtf", "{\rtf1\ansi $license}")
 $msi = "$bundle/msi/$stem.msi"
-& "$wix/candle.exe" -nologo -arch x64 "-dVersion=$($config.msiVersion)" "-dSource=$stage" -out "$stage/installer.wixobj" "$root/release/windows/installer.wxs"
+& "$wix/candle.exe" -nologo -arch $targetInfo.WixArch "-dVersion=$($config.msiVersion)" "-dSource=$stage" -out "$stage/installer.wixobj" "$root/release/windows/installer.wxs"
 if ($LASTEXITCODE -ne 0) { throw "candle failed with $LASTEXITCODE" }
 & "$wix/light.exe" -nologo -ext WixUIExtension -out $msi "$stage/installer.wixobj"
 if ($LASTEXITCODE -ne 0) { throw "light failed with $LASTEXITCODE" }

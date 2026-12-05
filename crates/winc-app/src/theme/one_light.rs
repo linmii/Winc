@@ -92,6 +92,7 @@ pub(super) const ATOM_ONE_LIGHT_TOKENS: Tokens = Tokens {
         hex(0x305BB9),
         hex(0x815800),
         hex(0xA53E34),
+        hex(0xA325A1), // 插值起止符与关键字同色。
     ],
     // 上游未定义 ANSI 色；用同系语法色补齐，并满足终端 3:1 的对比度要求。
     ansi: [

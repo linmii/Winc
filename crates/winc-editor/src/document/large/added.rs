@@ -29,6 +29,11 @@ impl Default for Added {
 }
 
 impl Added {
+    /// 快照撤销计入文本和稀疏索引的内存，保持撤销历史的回收预算准确。
+    pub(super) fn capacity(&self) -> usize {
+        self.text.capacity() + self.checkpoints.capacity() * std::mem::size_of::<Position>()
+    }
+
     pub(super) fn append(&mut self, text: &str) -> Piece {
         let start = self.end;
         let mut rest = text;

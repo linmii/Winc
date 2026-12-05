@@ -107,6 +107,7 @@ pub(super) const CATPPUCCIN_LATTE_TOKENS: Tokens = Tokens {
         hex(0x1852C6),
         hex(0x9C3D06),
         hex(0x1852C6),
+        hex(0x7531CE), // 插值起止符与关键字同色。
     ],
     // 上游 ANSI 色中偏浅的颜色加深到 3:1；亮白保留供终端程序铺底。
     ansi: [
