@@ -107,6 +107,7 @@ pub(super) const ONE_DARK_PRO_TOKENS: Tokens = Tokens {
         hex(0x52ADF2),
         hex(0x2BBAC5),
         hex(0xEF596F),
+        hex(0xD55FDE), // 插值起止符与关键字同色。
     ],
     // JSON 只指定黑、绿、黄、蓝；其余取同系语法色及较亮的变体补齐。
     ansi: [

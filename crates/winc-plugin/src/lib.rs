@@ -11,7 +11,7 @@ mod package;
 mod runtime;
 
 pub use package::{Catalog, Command, Manifest, Plugin, install, load, set_enabled, uninstall};
-pub use runtime::{Input, MAX_TEXT_BYTES};
+pub use runtime::{Input, MAX_TEXT_BYTES, execution_timeout};
 
 /// A package validation, installation or script execution error.
 #[derive(Debug, Clone, PartialEq, Eq)]

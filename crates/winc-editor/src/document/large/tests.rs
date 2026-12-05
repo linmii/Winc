@@ -224,6 +224,67 @@ fn growing_files_extend_the_index() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// 整篇转换后成为一个新增片段，再编辑、批量替换和复制时仍要使用正确的来源坐标。
+#[test]
+fn large_insertions_stay_indexed_after_splits_and_cloning() {
+    let (mut large, path) = open("indexed-insertions", b"original\ntext");
+    // 让实际替换的文字在新增缓冲中从非零坐标开始。
+    large.replace(0, 0, "先前插入\n");
+    let content = format!(
+        "{}\r\n{}{}尾行",
+        "中😀é".repeat(CHUNK),
+        sample(6000),
+        "\n".repeat(500)
+    );
+    large.replace(0, large.end_pos(), &content);
+    let mut rope = Rope::from_str(&content);
+    assert_same(&large, &rope, (0..rope.line_count()).step_by(31));
+
+    // 新增文本的顺序读取也必须有界，并且每块都是完整的 UTF-8。
+    let mut streamed = String::new();
+    let mut chunks = 0;
+    large.stream(
+        Loc {
+            piece: 0,
+            offset: 0,
+        },
+        |bytes| {
+            assert!(bytes.len() <= if chunks == 0 { FIRST_READ } else { CHUNK });
+            streamed.push_str(std::str::from_utf8(bytes).unwrap());
+            chunks += 1;
+            ControlFlow::Continue(())
+        },
+    );
+    assert!(chunks > 1);
+    assert_eq!(streamed, content);
+
+    let snapshot = large.try_clone().unwrap();
+    // 切开新增片段，并在原新增缓冲的末行之后追加包含换行的文本。
+    let at = rope.line_start(4000) + 3;
+    let changes = [(at + 100, 7, "第二处\n"), (at, 4, "改后\r\n文字")];
+    large.replace_each(&changes);
+    rope.replace_each(&changes);
+    let start = rope.line_start(100) + 2;
+    for (i, ch) in "连续输入\r\n😀尾".chars().enumerate() {
+        let at = start + i;
+        let mut buf = [0; 4];
+        let text = ch.encode_utf8(&mut buf);
+        large.replace(at, 0, text);
+        rope.replace(at, 0, text);
+    }
+    assert_same(&large, &rope, (0..rope.line_count()).step_by(7));
+    assert_eq!(whole(&large), rope.to_string());
+    assert_eq!(whole(&snapshot), content);
+    let original = Rope::from_str(&content);
+    assert_same(&snapshot, &original, (0..original.line_count()).step_by(47));
+    let from = rope.line_count() - 80;
+    assert_eq!(
+        short_lines(&large, from, 100),
+        short_lines(&rope, from, 100)
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn rewritten_files_are_not_taken_for_appends() {
     use std::io::Write as _;

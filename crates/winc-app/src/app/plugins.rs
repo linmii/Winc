@@ -2,13 +2,16 @@
 
 use std::sync::atomic::Ordering;
 
-use ropey::Rope;
 use winc_core::Change;
+use winc_editor::Content;
 use winc_i18n::t;
 
 use super::input::context_menu::{MenuEntry, MenuTarget};
 use super::*;
 use crate::keymap;
+
+/// Merged, nonempty ranges processed by one plugin operation.
+const MAX_PLUGIN_SELECTIONS: usize = 256;
 
 /// Per-window jobs; package metadata and command handles are shared between windows.
 pub(crate) struct Plugins {
@@ -35,9 +38,52 @@ impl Default for Plugins {
 
 struct Pending {
     document: DocumentId,
-    sent: Rope,
+    revision: u64,
+    sent: Arc<Content>,
     cancel: Arc<AtomicBool>,
     title: String,
+}
+
+/// Keep a cheap rope snapshot or a separate piece table; read selected disk ranges on the worker.
+fn plugin_source(doc: &winc_editor::Document) -> Result<Arc<Content>, String> {
+    if let Some(reason) = doc.readonly_reason() {
+        return Err(reason.to_owned());
+    }
+    if source_changed(doc.text()) {
+        return Err(t!("plugin-document-changed").to_owned());
+    }
+    let source = match doc.text() {
+        Content::Rope(rope) => Content::Rope(rope.clone()),
+        Content::Large(large) => Content::Large(Box::new(
+            large.try_clone().map_err(|error| error.to_string())?,
+        )),
+    };
+    Ok(Arc::new(source))
+}
+
+fn source_changed(source: &Content) -> bool {
+    matches!(source, Content::Large(large) if large.original_changed())
+}
+
+fn plugin_input(source: &Content, range: std::ops::Range<usize>) -> Result<String, String> {
+    if source_changed(source) {
+        return Err(t!("plugin-document-changed").to_owned());
+    }
+    let bytes = source.byte_len(range.start, range.end);
+    let text = source
+        .text_range(range.start, range.end, winc_plugin::MAX_TEXT_BYTES as u64)
+        .ok_or_else(|| {
+            t!(
+                "plugin-input-text-limit",
+                bytes = bytes,
+                limit = winc_plugin::MAX_TEXT_BYTES / (1024 * 1024)
+            )
+        })?;
+    // A disk read may fail or be truncated after indexing. Never transform a partial range.
+    if text.len() as u64 != bytes || text.chars().count() != range.len() || source_changed(source) {
+        return Err(t!("plugin-document-changed").to_owned());
+    }
+    Ok(text)
 }
 
 enum Outcome {
@@ -222,13 +268,10 @@ impl App {
             self.flash(t!("plugin-no-document"));
             return;
         };
-        let sent = match doc.format_source() {
-            Ok(sent) => sent,
-            Err(error) => {
-                self.notify(NoticeKind::Warning, error);
-                return;
-            }
-        };
+        if let Some(reason) = doc.readonly_reason() {
+            self.notify(NoticeKind::Warning, reason);
+            return;
+        }
         let mut ranges: Vec<_> = doc
             .selections()
             .0
@@ -237,7 +280,7 @@ impl App {
             .map(|s| s.from()..s.to())
             .collect();
         if ranges.is_empty() {
-            ranges.push(0..sent.len_chars());
+            ranges.push(0..doc.text().end_pos());
         }
         ranges.sort_by_key(|r| r.start);
         // Adjacent/overlapping selections are one input. Never apply overlapping replacements.
@@ -251,24 +294,52 @@ impl App {
                 merged.push(range);
             }
         }
-        let bytes: usize = merged
+        let bytes: u64 = merged
             .iter()
-            .map(|r| sent.slice(r.clone()).len_bytes())
+            .map(|r| doc.text().byte_len(r.start, r.end))
             .sum();
-        if bytes > winc_plugin::MAX_TEXT_BYTES || merged.len() > 256 {
-            self.notify(NoticeKind::Warning, t!("plugin-input-limit"));
+        // Count decoded UTF-8 bytes, and report text and selection limits separately.
+        if bytes > winc_plugin::MAX_TEXT_BYTES as u64 {
+            self.notify(
+                NoticeKind::Warning,
+                t!(
+                    "plugin-input-text-limit",
+                    bytes = bytes,
+                    limit = winc_plugin::MAX_TEXT_BYTES / (1024 * 1024)
+                ),
+            );
             return;
         }
+        if merged.len() > MAX_PLUGIN_SELECTIONS {
+            self.notify(
+                NoticeKind::Warning,
+                t!(
+                    "plugin-input-selection-limit",
+                    count = merged.len(),
+                    limit = MAX_PLUGIN_SELECTIONS
+                ),
+            );
+            return;
+        }
+        let sent = match plugin_source(doc) {
+            Ok(sent) => sent,
+            Err(error) => {
+                self.notify(NoticeKind::Warning, error);
+                return;
+            }
+        };
         let title = keymap::Action::Plugin(slot).title().into_owned();
         let ending = doc.line_ending.as_str().to_owned();
         let cancel = Arc::new(AtomicBool::new(false));
         self.plugins.running = Some(Pending {
             document: doc.id,
+            revision: doc.revision,
             sent: sent.clone(),
             cancel: cancel.clone(),
             title,
         });
         let sender = self.plugins.channel.0.clone();
+        let timeout = winc_plugin::execution_timeout(bytes as usize);
         self.flash(t!("plugin-running"));
         self.spawn_blocking_then(UserEvent::PluginsReady, move || {
             let result = (|| {
@@ -277,11 +348,13 @@ impl App {
                 let started = Instant::now();
                 // Apply right to left so every offset still addresses the original snapshot.
                 for range in merged.into_iter().rev() {
-                    if cancel.load(Ordering::Relaxed) || started.elapsed() > Duration::from_secs(5)
-                    {
+                    if cancel.load(Ordering::Relaxed) {
                         return Err("Plugin cancelled".into());
                     }
-                    let removed = sent.slice(range.clone()).to_string();
+                    if started.elapsed() > timeout {
+                        return Err("Plugin timed out".into());
+                    }
+                    let removed = plugin_input(&sent, range.clone())?;
                     let inserted = plugin
                         .run(
                             winc_plugin::Input {
@@ -292,9 +365,16 @@ impl App {
                             cancel.clone(),
                         )
                         .map_err(|e| e.to_string())?;
+                    if started.elapsed() > timeout {
+                        return Err("Plugin timed out".into());
+                    }
                     total += inserted.len();
                     if total > winc_plugin::MAX_TEXT_BYTES {
-                        return Err("Plugin output exceeds 8 MiB".into());
+                        return Err(t!(
+                            "plugin-output-text-limit",
+                            bytes = total,
+                            limit = winc_plugin::MAX_TEXT_BYTES / (1024 * 1024)
+                        ));
                     }
                     if inserted != removed {
                         changes.push(Change {
@@ -356,7 +436,11 @@ impl App {
                                 continue;
                             }
                             let clean = changes.is_empty();
-                            if self.apply_formatted(pending.document, &pending.sent, changes) {
+                            if !source_changed(&pending.sent)
+                                && self.apply_background_edit(pending.document, |doc, top| {
+                                    doc.apply_transformed(pending.revision, changes, top)
+                                })
+                            {
                                 self.flash(if clean {
                                     t!("plugin-unchanged").to_owned()
                                 } else {

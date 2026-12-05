@@ -169,12 +169,85 @@ fn grain_limits_loops_recursion_output_and_invalid_return_values() {
         p.run(input("a", "\n", "run"), Arc::new(AtomicBool::new(true)))
             .is_err()
     );
+}
+
+#[test]
+fn character_transforms_receive_budget_for_their_input_and_remain_cancellable() {
+    let dir = Temp::new();
+    // 字符遍历和字典查询会超过旧的固定操作次数，预算须随输入增长。
+    let source = dir.package(
+        r#"
+        let entries = #{ "漢": "汉", "體": "体", "後": "后" };
+        let result = "";
+        for character in text {
+            let value = entries[character.to_string()];
+            if value == () { result += character; }
+            else { result += value; }
+        }
+        result
+        "#,
+    );
+    let root = dir.0.join("installed");
+    install(&root, &source).unwrap();
+    let catalog = load(&root);
+    let plugin = &catalog.plugins[0];
+    let text = "漢體後😀\n".repeat(100_000);
+    let result = plugin
+        .run(input(&text, "\n", "run"), Arc::default())
+        .unwrap();
+    assert!(result == "汉体后😀\n".repeat(100_000));
+    let error = plugin
+        .run(input(&text, "\n", "run"), Arc::new(AtomicBool::new(true)))
+        .unwrap_err();
+    assert!(error.to_string().contains("Script terminated"), "{error}");
+}
+
+#[test]
+fn text_limits_accept_64_mib_and_reject_larger_utf8_input_and_output() {
+    let dir = Temp::new();
+    let source = dir.package(r#"text + "!""#);
+    let root = dir.0.join("installed");
+    install(&root, &source).unwrap();
+    let catalog = load(&root);
+    let plugin = &catalog.plugins[0];
+
+    // 输入为上限减一字节，输出恰好 64 MiB；中文字符数量远小于字节数。
+    let mut text = "甲".repeat(MAX_TEXT_BYTES / 3);
+    assert_eq!(text.len(), MAX_TEXT_BYTES - 1);
+    let output = plugin
+        .run(input(&text, "\n", "run"), Arc::default())
+        .unwrap();
+    assert_eq!(output.len(), MAX_TEXT_BYTES);
+    assert!(output.starts_with(&text) && output.ends_with('!'));
+    drop(output);
+
+    text.push('a');
     assert!(
-        p.run(
-            input(&"a".repeat(MAX_TEXT_BYTES + 1), "\n", "run"),
-            Arc::default()
+        plugin
+            .run(input(&text, "\n", "run"), Arc::default())
+            .is_err()
+    );
+    // 恰好达到输入上限仍可执行；上一条失败来自输出超限。
+    fs::write(root.join("test.transform/main.rhai"), "text").unwrap();
+    let catalog = load(&root);
+    let plugin = &catalog.plugins[0];
+    assert_eq!(
+        plugin
+            .run(input(&text, "\n", "run"), Arc::default())
+            .unwrap()
+            .len(),
+        MAX_TEXT_BYTES
+    );
+    text.push('b');
+    let error = plugin
+        .run(input(&text, "\n", "run"), Arc::default())
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Plugin input is {} UTF-8 bytes; the limit is 64 MiB",
+            MAX_TEXT_BYTES + 1
         )
-        .is_err()
     );
 }
 

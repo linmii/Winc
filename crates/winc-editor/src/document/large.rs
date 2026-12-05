@@ -4,10 +4,12 @@
 //! 检查点向后读取少量字节。编辑记录为对原文件和新增缓冲的片段引用，原文件本身不被修改。
 //! 存在超长行时只读打开。
 
+mod added;
 mod lines;
 mod original;
 mod utf8;
 
+use added::Added;
 use original::*;
 pub(crate) use utf8::*;
 
@@ -19,7 +21,7 @@ use winc_backend::fs::{Handle, Stamp};
 use winc_core::text::{EditBuffer, Line, Lines};
 use winc_i18n::t;
 
-use crate::document::encoding::UTF8_BOM;
+use crate::document::encoding::{self, Encoding, UTF8_BOM};
 use crate::document::progress::ReadProgress;
 pub(crate) use winc_search::{LINE_CAP, complete_prefix, visible_len};
 
@@ -70,10 +72,10 @@ struct Piece {
     bytes: u64,
     chars: u64,
     newlines: u64,
-    /// 片段起点在原文件中的字符偏移，用来查行索引，仅对原文件的片段有意义。
-    orig_char: u64,
-    /// 片段起点在原文件中的行号（从 0 起），用途同 `orig_char`。
-    orig_line: u64,
+    /// 片段起点在来源（原文件或新增缓冲）中的字符偏移，用来查索引。
+    source_char: u64,
+    /// 片段起点在来源中的行号（从 0 起），用途同 `source_char`。
+    source_line: u64,
 }
 
 /// 文本中的一个位置：第 `piece` 个片段（从 0 起）内的第 `offset` 个字节。
@@ -85,14 +87,24 @@ struct Loc {
     offset: u64,
 }
 
+/// 本机转码前的原文件版本。UTF-8 副本用于读文本，保存前仍核对原文件。
+struct EncodedOriginal {
+    file: Handle,
+    size: u64,
+    mtime: Option<Stamp>,
+    tail: Vec<u8>,
+}
+
 /// 大文件的文本：原文留在磁盘上按需读取，内存里只保存新增的文字和片段表。
 ///
 /// 位置使用 `char` 偏移，遵循 [`Lines`] 的约定；读取时按片段换算成文件偏移，因此改动少的
 /// 文件不必整篇读入内存。
 pub struct LargeText {
     original: Original,
+    /// 转码副本所对应的本机原文件。保存前核对原文件的版本；副本自身不会被外部修改。
+    decoded_from: Option<Arc<EncodedOriginal>>,
     /// 新增缓冲：插入的文字都追加在这里，只增不减。
-    added: String,
+    added: Added,
     pieces: Vec<Piece>,
     /// `chars_before[i]`、`lines_before[i]` 是前 `i` 个片段的字符数和换行数，比片段多一项。
     chars_before: Vec<u64>,
@@ -122,6 +134,24 @@ impl LargeText {
         Self::open_with(file, LINE_CAP, progress)
     }
 
+    /// 打开远端的大文件 `remote`：在本机的副本 `copy`（内容已与 `remote` 相同）上建索引和按需
+    /// 读取，界面线程上的读取不等待远端（见 `winc_backend::remote::forbid_blocking`）。`modified`
+    /// 是复制时远端文件的修改时间。耗时与文件大小成正比，应在后台线程调用。
+    ///
+    /// # Errors
+    ///
+    /// 读取副本失败时返回对应的 `std::io::Error`。
+    pub(crate) fn open_mirror(
+        remote: Handle,
+        copy: std::fs::File,
+        modified: Option<Stamp>,
+    ) -> io::Result<Self> {
+        let mut text = Self::open_with(Handle::from(copy.try_clone()?), LINE_CAP, None)?;
+        text.original.mirror = Some(Mirror::new(remote, copy));
+        text.original.mtime = modified;
+        Ok(text)
+    }
+
     fn open_with(
         file: Handle,
         line_cap: usize,
@@ -141,8 +171,8 @@ impl LargeText {
                 bytes: original.len,
                 chars: original.chars,
                 newlines: original.newlines,
-                orig_char: 0,
-                orig_line: 0,
+                source_char: 0,
+                source_line: 0,
             }]
         } else {
             Vec::new()
@@ -150,7 +180,8 @@ impl LargeText {
 
         let mut text = LargeText {
             original,
-            added: String::new(),
+            decoded_from: None,
+            added: Added::default(),
             pieces,
             chars_before: Vec::new(),
             lines_before: Vec::new(),
@@ -164,6 +195,37 @@ impl LargeText {
     /// 是否原文件的全部内容都是合法的 UTF-8。
     pub fn is_utf8(&self) -> bool {
         self.original.utf8
+    }
+
+    /// 需要转码时在 UTF-8 副本上按需读取，自动识别与搜索共用同一规则。
+    pub(super) fn decode_file(
+        self,
+        chosen: Option<Encoding>,
+        progress: Option<&ReadProgress>,
+    ) -> io::Result<(Self, Encoding)> {
+        let source = &self.original;
+        let check = || match progress.is_some_and(ReadProgress::is_cancelled) {
+            true => Err(crate::document::progress::cancelled()),
+            false => Ok(()),
+        };
+        // 副本与原文件一样大小，放在缓存目录：系统的临时目录可能在内存中。
+        let dir = winc_config::files::cache_dir()
+            .map_or_else(std::env::temp_dir, |dir| dir.join("decoded"));
+        let decoded_file = encoding::decode_file(&source.file, source.size, chosen, &dir, &check)?;
+        let Some(copy) = decoded_file.copy else {
+            return Ok((self, decoded_file.encoding));
+        };
+        let mut decoded = Self::open_with(copy.into(), self.line_cap, progress)?;
+        // 远端文档的外部修改由文档的磁盘同步发现；界面线程只访问本机文件。
+        if source.mirror.is_none() {
+            decoded.decoded_from = Some(Arc::new(EncodedOriginal {
+                file: self.original.file,
+                size: self.original.size,
+                mtime: self.original.mtime,
+                tail: self.original.tail,
+            }));
+        }
+        Ok((decoded, decoded_file.encoding))
     }
 
     /// 是否原文件开头有 UTF-8 BOM。
@@ -187,15 +249,27 @@ impl LargeText {
     ///
     /// 片段引用原文件中的字节，原文件变化后再保存会写出错误的内容。只在末尾追加（例如日志）
     /// 时，片段引用的部分没有变化，仍然可以写出；追加的内容不在文档中，保存后被文档的内容覆盖。
+    /// 远端的原文：片段引用的是本机的副本，只有本进程能写，总是返回 `false`；远端的文件被修改
+    /// 由文档的磁盘同步发现。
     pub fn original_changed(&self) -> bool {
-        let Ok(metadata) = self.original.file.metadata() else {
-            return true;
-        };
-        let size = metadata.len;
-        if size == self.original.size && metadata.modified == self.original.mtime {
+        if self.original.mirror.is_some() {
             return false;
         }
-        size <= self.original.size || !self.original.tail_intact()
+        let (file, size, mtime) = match self.decoded_from.as_deref() {
+            Some(raw) => (&raw.file, raw.size, raw.mtime),
+            None => (&self.original.file, self.original.size, self.original.mtime),
+        };
+        let Ok(metadata) = file.metadata() else {
+            return true;
+        };
+        if metadata.len == size && metadata.modified == mtime {
+            return false;
+        }
+        metadata.len <= size
+            || match self.decoded_from.as_deref() {
+                Some(raw) => !tail_intact(&raw.file, 0, raw.size, &raw.tail),
+                None => !self.original.tail_intact(),
+            }
     }
 
     /// 原文件只在末尾增长（如日志持续写入）时，只扫描新增的部分并接到索引之后。
@@ -212,10 +286,10 @@ impl LargeText {
             [p] => p.source == Source::Original && p.start == 0 && p.bytes == self.original.len,
             _ => false,
         };
-        if !only_original || !self.added.is_empty() {
+        if !only_original || !self.added.text.is_empty() {
             return None;
         }
-        let metadata = self.original.file.metadata().ok()?;
+        let metadata = self.original.source().metadata().ok()?;
         let size = metadata.len;
         if size <= self.original.size {
             return None;
@@ -225,6 +299,10 @@ impl LargeText {
         let o = &self.original;
         if !o.tail_intact() {
             return None;
+        }
+        // 远端的原文：先把追加的部分取回到副本，之后的扫描都在副本上进行。
+        if let Some(mirror) = &o.mirror {
+            mirror.fetch(o.size, size).ok()?;
         }
 
         // 末尾尚未写完的多字节字符暂不接入，留到下一次。
@@ -297,11 +375,19 @@ impl LargeText {
             bytes: original.len,
             chars: original.chars,
             newlines: original.newlines,
-            orig_char: 0,
-            orig_line: 0,
+            source_char: 0,
+            source_line: 0,
         }];
         self.rebuild();
         Some(added_chars)
+    }
+
+    /// 内存中保存的内容占用的字节数：新增缓冲和片段表；磁盘上的原文不算。
+    pub(crate) fn held_bytes(&self) -> usize {
+        let pieces = self.pieces.capacity() * size_of::<Piece>();
+        let index =
+            (self.chars_before.capacity() + self.lines_before.capacity()) * size_of::<u64>();
+        self.added.capacity() + pieces + index
     }
 
     /// 返回 `from` 到 `to`（字符偏移）之间的字节数，用于复制之前判断是否超过上限。
@@ -325,6 +411,7 @@ impl LargeText {
     pub fn try_clone(&self) -> io::Result<Self> {
         Ok(Self {
             original: self.original.try_clone()?,
+            decoded_from: self.decoded_from.clone(),
             added: self.added.clone(),
             pieces: self.pieces.clone(),
             chars_before: self.chars_before.clone(),
@@ -343,15 +430,66 @@ impl LargeText {
     /// 调用方不能用它替换原文件。写完时原文件已被其他程序修改（`LargeText::original_changed`）
     /// 同样返回错误：写出的内容可能混有修改前后的字节，替换原文件还会丢失该程序的修改。
     pub fn write_to(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+        self.write_as(out, Encoding::Utf8)
+    }
+
+    pub(super) fn write_as(
+        &self,
+        out: &mut (impl Write + ?Sized),
+        encoding: Encoding,
+    ) -> io::Result<()> {
         let mut result = Ok(());
         let mut written = 0u64;
 
+        let mut encoder = match encoding {
+            Encoding::Legacy(codec) => Some(codec.new_encoder()),
+            _ => None,
+        };
+        let wide = matches!(encoding, Encoding::Utf16Le | Encoding::Utf16Be);
+        if wide {
+            out.write_all(encoding.bom())?;
+        }
+        let mut buffer = if encoder.is_some() {
+            vec![0; CHUNK]
+        } else {
+            Vec::new()
+        };
+        let mut write = |chunk: &[u8], last: bool| -> io::Result<()> {
+            if encoder.is_none() && !wide {
+                return out.write_all(chunk);
+            }
+            let mut text = std::str::from_utf8(chunk).map_err(io::Error::other)?;
+            if let Some(encoder) = encoder.as_mut() {
+                loop {
+                    let (status, consumed, n) =
+                        encoder.encode_from_utf8_without_replacement(text, &mut buffer, last);
+                    out.write_all(&buffer[..n])?;
+                    match status {
+                        encoding_rs::EncoderResult::InputEmpty => return Ok(()),
+                        encoding_rs::EncoderResult::Unmappable(c) => {
+                            return Err(super::disk::unencodable(c, encoding));
+                        }
+                        encoding_rs::EncoderResult::OutputFull => text = &text[consumed..],
+                    }
+                }
+            }
+            while !text.is_empty() {
+                let end = complete_prefix(&text.as_bytes()[..CHUNK.min(text.len())]);
+                let (part, rest) = text.split_at(end);
+                let bytes = encoding
+                    .encode(part)
+                    .map_err(|c| super::disk::unencodable(c, encoding))?;
+                out.write_all(&bytes[encoding.bom().len()..])?; // UTF-16 BOM 已在文件开头写过。
+                text = rest;
+            }
+            Ok(())
+        };
         self.stream(
             Loc {
                 piece: 0,
                 offset: 0,
             },
-            |chunk| match out.write_all(chunk) {
+            |chunk| match write(chunk, false) {
                 Ok(()) => {
                     written += chunk.len() as u64;
                     ControlFlow::Continue(())
@@ -363,17 +501,19 @@ impl LargeText {
             },
         );
 
+        result?;
+        write(&[], true)?;
         let expected: u64 = self.pieces.iter().map(|p| p.bytes).sum();
-        if result.is_ok() && written != expected {
+        if written != expected {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 t!("editor-large-original-truncated"),
             ));
         }
-        if result.is_ok() && self.original_changed() {
+        if self.original_changed() {
             return Err(io::Error::other(t!("editor-original-changed")));
         }
-        result
+        Ok(())
     }
 
     fn total_chars(&self) -> u64 {
@@ -412,7 +552,7 @@ impl LargeText {
     }
 
     fn added_bytes(&self, p: &Piece) -> &[u8] {
-        &self.added.as_bytes()[p.start as usize..(p.start + p.bytes) as usize]
+        &self.added.text.as_bytes()[p.start as usize..(p.start + p.bytes) as usize]
     }
 
     /// 返回包含第 `char` 个字符的片段的序号。
@@ -429,23 +569,14 @@ impl LargeText {
 
     /// 返回片段 `p` 中第 `c` 个字符的（片段内字节偏移，之前的换行数）。
     fn cut_point(&self, p: &Piece, c: u64) -> (u64, u64) {
-        match p.source {
-            Source::Original => {
-                let (byte, line) = self.original.locate_char(p.orig_char + c);
-                (
-                    byte.saturating_sub(p.start).min(p.bytes),
-                    line.saturating_sub(p.orig_line),
-                )
-            }
-            Source::Added => {
-                let bytes = self.added_bytes(p);
-                let b = byte_of_char(bytes, c as usize);
-                (
-                    b as u64,
-                    memchr::memchr_iter(b'\n', &bytes[..b]).count() as u64,
-                )
-            }
-        }
+        let (byte, line) = match p.source {
+            Source::Original => self.original.locate_char(p.source_char + c),
+            Source::Added => self.added.locate_char(p.source_char + c),
+        };
+        (
+            byte.saturating_sub(p.start).min(p.bytes),
+            line.saturating_sub(p.source_line),
+        )
     }
 
     /// 返回第 `char` 个字符所在的位置；`char` 不小于总字符数时返回文本末尾。
@@ -481,22 +612,12 @@ impl LargeText {
         let k = line - self.lines_before[i];
         let p = &self.pieces[i];
 
-        let (offset, chars) = match p.source {
-            Source::Original => {
-                let (byte, char) = self.original.locate_line(p.orig_line + k);
-                (
-                    byte.saturating_sub(p.start),
-                    char.saturating_sub(p.orig_char),
-                )
-            }
-            Source::Added => {
-                let bytes = self.added_bytes(p);
-                let at = memchr::memchr_iter(b'\n', bytes)
-                    .nth(k as usize - 1)
-                    .expect("片段里有这么多换行");
-                (at as u64 + 1, char_count(&bytes[..=at]))
-            }
+        let (byte, char) = match p.source {
+            Source::Original => self.original.locate_line(p.source_line + k),
+            Source::Added => self.added.locate_line(p.source_line + k),
         };
+        let offset = byte.saturating_sub(p.start);
+        let chars = char.saturating_sub(p.source_char);
 
         let loc = if offset >= p.bytes {
             Loc {
@@ -523,8 +644,16 @@ impl LargeText {
                 Source::Added => {
                     let bytes = self.added_bytes(p);
 
-                    if f(&bytes[offset as usize..]).is_break() {
-                        return;
+                    // 新增片段可能是整篇转换结果，也要分块，避免只取一行就校验整篇 UTF-8。
+                    while offset < p.bytes {
+                        let start = offset as usize;
+                        let end = (start + size).min(bytes.len());
+                        let take = complete_prefix(&bytes[start..end]);
+                        if f(&bytes[start..start + take]).is_break() {
+                            return;
+                        }
+                        offset += take as u64;
+                        size = (size * 2).min(CHUNK);
                     }
                 }
                 Source::Original => {
@@ -644,8 +773,8 @@ impl LargeText {
             bytes: p.bytes - offset,
             chars: p.chars - c,
             newlines: p.newlines - newlines,
-            orig_char: p.orig_char + c,
-            orig_line: p.orig_line + newlines,
+            source_char: p.source_char + c,
+            source_line: p.source_line + newlines,
             ..p
         };
         (left, right)
@@ -698,17 +827,7 @@ impl LargeText {
 
     /// 把 `text` 写入新增缓冲，返回指向这段文字的片段。
     fn add(&mut self, text: &str) -> Piece {
-        let piece = Piece {
-            source: Source::Added,
-            start: self.added.len() as u64,
-            bytes: text.len() as u64,
-            chars: text.chars().count() as u64,
-            newlines: memchr::memchr_iter(b'\n', text.as_bytes()).count() as u64,
-            orig_char: 0,
-            orig_line: 0,
-        };
-        self.added.push_str(text);
-        piece
+        self.added.append(text)
     }
 
     fn delete(&mut self, from: u64, to: u64) {
