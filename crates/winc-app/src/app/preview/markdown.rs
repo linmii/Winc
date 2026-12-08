@@ -41,6 +41,7 @@ mod live;
 mod live_caret;
 mod paste;
 pub(crate) mod resize;
+mod rule;
 mod scroll;
 pub(crate) mod slash;
 pub(crate) mod suggest;
@@ -173,6 +174,8 @@ pub(crate) struct MarkdownPreview {
     checked: Option<u64>,
     /// 正在后台解析的版本号（`revision`）。
     pending: Option<u64>,
+    /// 最近一次解析所用的软换行显示方式，见 [`App::markdown_soft_breaks`]。
+    soft_breaks: markdown::SoftBreaks,
     /// 最近一次解析当前文档所用的时间（含拼接整段文字）；尚未解析过时为 `None`。
     ///
     /// 决定可编辑的预览是否在界面线程上解析，见 [`INLINE_PARSE`]。
@@ -259,6 +262,8 @@ pub(crate) struct MarkdownPreview {
     pub height: f32,
     /// 选中的文字：起点和终点（整份文字里的字符偏移，见 `laid::Laid::text`）。
     pub selection: Option<(usize, usize)>,
+    /// 双击、三击后按住拖动时按词、按行扩展：（连击次数，按下时选中的范围）。单击时为 `None`。
+    pub(crate) drag_unit: Option<(u8, (usize, usize))>,
     /// 最近一次点击是否在预览上：为真时分栏中的 ⌘C、⌘A、⌘F 作用于预览。点击源代码后
     /// 恢复为作用于文字。
     pub focused: bool,
@@ -410,6 +415,7 @@ impl Default for MarkdownPreview {
             lines: None,
             checked: None,
             pending: None,
+            soft_breaks: markdown::SoftBreaks::Lines,
             cost: None,
             scrolls: HashMap::new(),
             layout: None,
@@ -447,6 +453,7 @@ impl Default for MarkdownPreview {
             area: cpui_render::Rect::default(),
             height: 0.0,
             selection: None,
+            drag_unit: None,
             focused: false,
             menu_source: None,
             find_doc: None,
@@ -637,6 +644,22 @@ pub(crate) fn shown_area(app: &App) -> Option<cpui_render::Rect> {
 }
 
 impl App {
+    /// 设置中软换行的显示方式（`markdown.strictLineBreaks`）。与上次解析所用的不同时作废解析
+    /// 结果，下一次绘制前按新的方式重新解析。
+    fn markdown_soft_breaks(&mut self) -> markdown::SoftBreaks {
+        let wanted = match self.config.markdown_strict_breaks {
+            Some(true) => markdown::SoftBreaks::Joined,
+            _ => markdown::SoftBreaks::Lines,
+        };
+        let md = &mut self.preview.markdown;
+        if md.soft_breaks != wanted {
+            md.soft_breaks = wanted;
+            md.checked = None;
+            md.pending = None;
+        }
+        wanted
+    }
+
     /// 当前标签显示 Markdown 预览且解析结果落后于文字时，在后台解析最新的文字。
     ///
     /// 不再显示预览时释放预览占用的内存，见 [`MarkdownPreview::reset`]。
@@ -656,6 +679,7 @@ impl App {
             self.preview.markdown.reset(Some(id));
             self.keep_markdown_drag_current();
         }
+        let soft_breaks = self.markdown_soft_breaks();
         let md = &mut self.preview.markdown;
         if md.checked == Some(revision) {
             return;
@@ -714,9 +738,10 @@ impl App {
                 (markdown::parse(&fenced), None)
             } else if edited {
                 // 块之间多出的空行显示为空段落，与可编辑的预览在界面线程上的解析一致。
-                (markdown::parse(&text).with_blank_lines(&text), None)
+                let parsed = markdown::parse_with(&text, soft_breaks);
+                (parsed.with_blank_lines(&text), None)
             } else {
-                (markdown::parse(&text), None)
+                (markdown::parse_with(&text, soft_breaks), None)
             };
             let done = Done::Parsed(id, revision, parsed, started.elapsed(), lines);
             if sender.send(done).is_ok()
@@ -736,6 +761,7 @@ impl App {
         if !self.markdown_live() {
             return false;
         }
+        let soft_breaks = self.markdown_soft_breaks();
         let Some(doc) = self.editor.active() else {
             return false;
         };
@@ -770,7 +796,7 @@ impl App {
         }
         let started = std::time::Instant::now();
         let text = rope.to_string();
-        let parsed = markdown::parse(&text).with_blank_lines(&text);
+        let parsed = markdown::parse_with(&text, soft_breaks).with_blank_lines(&text);
         md.cost = Some(started.elapsed());
         md.pending = None;
         md.checked = Some(revision);
@@ -1071,8 +1097,10 @@ impl App {
         };
         let count = self.click_count(x, y);
         let shift = self.pointer.modifiers.shift_key();
+        let unit = self.markdown_unit(at, count);
+        self.preview.markdown.drag_unit = unit.map(|range| (count, range));
         self.preview.markdown.selection = match self.preview.markdown.selection {
-            _ if count >= 2 => self.markdown_word(at),
+            _ if count >= 2 => unit,
             Some((anchor, _)) if shift => Some((anchor, at)),
             _ => Some((at, at)),
         };
@@ -1196,6 +1224,15 @@ impl App {
         true
     }
 
+    /// 返回连击 `count` 次时第 `at` 个字符处选中的范围：双击为词，三击为行；单击时为 `None`。
+    fn markdown_unit(&self, at: usize, count: u8) -> Option<(usize, usize)> {
+        match count {
+            2 => self.markdown_word(at),
+            3 => self.preview.markdown.layout.as_ref()?.line_range(at),
+            _ => None,
+        }
+    }
+
     /// 返回双击处的词：连续的字母数字、连续的中日韩文字，或单个其他字符。
     fn markdown_word(&self, at: usize) -> Option<(usize, usize)> {
         let laid = self.preview.markdown.layout.as_ref()?;
@@ -1247,7 +1284,17 @@ impl App {
         if let Some(at) = crate::app::preview::markdown::laid::offset_at(self, x, y)
             && let Some((anchor, _)) = self.preview.markdown.selection
         {
-            self.preview.markdown.selection = Some((anchor, at));
+            self.preview.markdown.selection = Some(match self.preview.markdown.drag_unit {
+                Some((count, (start, end))) => {
+                    let here = self.markdown_unit(at, count).unwrap_or((at, at));
+                    if here.0 < start {
+                        (end, here.0)
+                    } else {
+                        (start, here.1.max(end))
+                    }
+                }
+                None => (anchor, at),
+            });
         }
         self.request_redraw();
     }

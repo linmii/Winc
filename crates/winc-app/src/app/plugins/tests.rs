@@ -88,6 +88,140 @@ fn open_disk_document(app: &mut App, dir: &Temp, original: &str) -> PathBuf {
     path
 }
 
+fn clear_app(text: &str) -> (App, Temp, Action) {
+    let (mut app, dir, _) = test_app(text);
+    // 清空命令只有清单，不需要把大文件作为脚本输入。
+    let root = dir.0.join("installed");
+    winc_plugin::uninstall(&root, "test.transform").unwrap();
+    std::fs::write(dir.0.join("source/plugin.json"), r#"{
+        "id":"test.clear", "name":"Clear", "version":"1.0.0", "api_version":2,
+        "commands":[{"id":"clear", "title":"清空文件内容 / Clear File Content", "action":"clear-document"}]
+    }"#).unwrap();
+    std::fs::remove_file(dir.0.join("source/main.rhai")).unwrap();
+    app.import_plugin(dir.0.join("source"));
+    let action = Action::from_id("plugin:test.clear/clear").unwrap();
+    (app, dir, action)
+}
+
+#[test]
+fn clear_document_plugin_ignores_selections_and_restores_them_on_undo() {
+    for selections in [
+        vec![Selection::point(2)],
+        vec![Selection::new(1, 3)],
+        vec![Selection::new(1, 3), Selection::new(8, 5)],
+    ] {
+        let original = "甲乙\r\n丙丁\r\n末尾";
+        let (mut app, _dir, action) = clear_app(original);
+        let doc = app.editor.active_mut().unwrap();
+        doc.set_selections(selections, 0);
+        let before = doc.selections();
+        let ending = doc.line_ending;
+        assert!(app.run_action(action));
+        assert!(app.notices.top().is_none());
+        let doc = app.editor.active().unwrap();
+        assert_eq!(doc.text().end_pos(), 0);
+        assert_eq!(doc.text().line_count(), 1);
+        assert_eq!(doc.selections(), (vec![Selection::point(0)], 0));
+        assert_eq!(doc.line_ending, ending);
+        app.run(Command::Undo);
+        assert_eq!(text(&app), original);
+        assert_eq!(app.editor.active().unwrap().selections(), before);
+        app.run(Command::Redo);
+        assert_eq!(text(&app), "");
+        app.run(Command::Insert("new".into()));
+        app.run(Command::Undo);
+        assert_eq!(text(&app), "");
+        app.run(Command::Undo);
+        assert_eq!(text(&app), original);
+    }
+}
+
+#[test]
+fn clear_document_plugin_exceeds_script_limits_and_preserves_disk_until_save() {
+    let line = "甲乙丙丁\n";
+    let original = line.repeat(winc_plugin::MAX_TEXT_BYTES / line.len() + 1);
+    let (mut app, dir, action) = clear_app("");
+    let path = open_disk_document(&mut app, &dir, &original);
+    let doc = app.editor.active_mut().unwrap();
+    // 超过脚本的字节数和选区数限制，清空全文仍可执行。
+    doc.set_selections(
+        (0..300).map(|i| Selection::new(i * 5, i * 5 + 1)).collect(),
+        42,
+    );
+    let before = doc.selections();
+    let end = doc.text().end_pos();
+    assert!(app.run_action(action));
+    assert!(app.notices.top().is_none());
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.text().end_pos(), 0);
+    assert!(doc.is_large() && doc.is_dirty());
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().len(),
+        original.len() as u64
+    );
+    app.run(Command::Undo);
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.text().end_pos(), end);
+    assert_eq!(doc.selections(), before);
+    assert!(!doc.is_dirty());
+    app.run(Command::Redo);
+    app.editor.active_mut().unwrap().save().unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    app.run(Command::Undo);
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.text().end_pos(), end);
+    assert_eq!(doc.text_range(0, 5).unwrap(), line);
+    assert_eq!(doc.text_range(end - 5, end).unwrap(), line);
+    assert_eq!(doc.selections(), before);
+    // 保存后的撤销也完整恢复内容，而不只是恢复字节数和首尾。
+    app.editor.active_mut().unwrap().save().unwrap();
+    assert!(std::fs::read_to_string(path).unwrap() == original);
+}
+
+#[test]
+fn clear_document_plugin_noop_and_readonly_leave_history_untouched() {
+    let (mut app, _dir, action) = clear_app("keep");
+    let doc = app.editor.active_mut().unwrap();
+    doc.set_locked(true);
+    let revision = doc.revision;
+    app.run_action(action);
+    assert_eq!(text(&app), "keep");
+    assert_eq!(app.editor.active().unwrap().revision, revision);
+    app.editor.active_mut().unwrap().set_locked(false);
+    app.run_action(action);
+    let revision = app.editor.active().unwrap().revision;
+    app.run_action(action);
+    assert_eq!(app.editor.active().unwrap().revision, revision);
+    app.run(Command::Undo);
+    assert_eq!(text(&app), "keep");
+
+    let (mut app, _dir, action) = clear_app("");
+    let doc = app.editor.active().unwrap();
+    let revision = doc.revision;
+    let dirty = doc.is_dirty();
+    app.run_action(action);
+    let doc = app.editor.active().unwrap();
+    assert_eq!((doc.revision, doc.is_dirty()), (revision, dirty));
+}
+
+#[test]
+fn clear_document_plugin_respects_disabling_and_keyboard_bindings() {
+    let (mut app, dir, action) = clear_app("keep");
+    app.config
+        .shortcuts
+        .insert(action.id(), vec!["ctrl+alt+k".into()]);
+    keymap::install_from(&app.config);
+    let key = keymap::parse_spec("ctrl+alt+k").unwrap().0;
+    assert!(app.on_shortcut(key));
+    assert_eq!(text(&app), "");
+    app.run(Command::Undo);
+    winc_plugin::set_enabled(&dir.0.join("installed"), "test.clear", false).unwrap();
+    app.reload_plugins();
+    assert!(!app.action_available(action));
+    app.run_action(action);
+    assert_eq!(text(&app), "keep");
+}
+
 #[test]
 fn large_file_plugins_transform_save_and_undo_in_one_step() {
     let line = "繁體漢字".repeat(64) + "\n";

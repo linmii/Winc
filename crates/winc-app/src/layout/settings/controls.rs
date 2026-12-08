@@ -67,16 +67,17 @@ impl Setting {
             | Setting::QuitOnLastWindowClose
             | Setting::CloseWhenEmpty
             | Setting::RestoreFolder
-            | Setting::NewFileOnStartup
             | Setting::DetectLanguageOnPaste
             | Setting::DragAndDrop
             | Setting::AutoPair(_)
             | Setting::CompactFolders
             | Setting::TreeDetails
+            | Setting::ExpandLongNames
             | Setting::AutoReveal
             | Setting::PreviewOnClick
             | Setting::StickyScroll
             | Setting::VimMode
+            | Setting::VimFindBar
             | Setting::VimRelativeNumber
             | Setting::VimYankHighlight
             | Setting::WordWrap
@@ -85,6 +86,7 @@ impl Setting {
             | Setting::Minimap
             | Setting::UnsavedChanges
             | Setting::RenderLineEndings
+            | Setting::InlineDiagnostics
             | Setting::HighlightActiveBracketPair
             | Setting::CursorBlinking
             | Setting::EditorLigatures
@@ -103,6 +105,7 @@ impl Setting {
             | Setting::SmoothScrolling
             | Setting::RemoteImages
             | Setting::MarkdownLineNumbers
+            | Setting::MarkdownStrictBreaks
             | Setting::MarkdownOutline
             | Setting::MarkdownDrag
             | Setting::MarkdownShortcuts
@@ -112,6 +115,8 @@ impl Setting {
             | Setting::MarkdownSelectionToolbar
             | Setting::CheckUpdates
             | Setting::AiVerifyCertificate
+            | Setting::TrimTrailingWhitespace
+            | Setting::InsertFinalNewline
             | Setting::FormatOnSave
             | Setting::FixOnSave
             | Setting::LspAutoStart
@@ -139,7 +144,9 @@ impl Setting {
             | Setting::TerminalConfirmClose
             | Setting::TerminalRestoreOutput
             | Setting::TerminalPrompt
+            | Setting::TerminalGitEditor
             | Setting::TerminalShellIntegration
+            | Setting::TerminalMarkErrors
             | Setting::TerminalApplicationPriority => SettingControl::Switch,
             Setting::FormatCommand(_)
             | Setting::FixCommand(_)
@@ -184,7 +191,9 @@ impl Setting {
             | Setting::GitOpenWorktree
             | Setting::GitLogPlacement
             | Setting::GitPullMode
+            | Setting::StartupView
             | Setting::AiProtocol
+            | Setting::AiCommitPrompt
             | Setting::Keymap => SettingControl::Choice,
             Setting::AddLanguage
             | Setting::AddFixLanguage

@@ -570,9 +570,10 @@ impl Document {
         let (anchor_line, head_line) = (anchor.0.min(last), head.0.min(last));
         let columns = self.columns(tab_width);
         let columns = columns.as_deref();
+        let lines = anchor_line.min(head_line)..=anchor_line.max(head_line);
         let mut all = Vec::new();
         let mut primary = 0;
-        for line in anchor_line.min(head_line)..=anchor_line.max(head_line) {
+        for line in lines {
             let is_head = line == head_line;
             // 超过上限的部分最终要舍弃（见 [`Self::set_selections`]），只留下 `head` 所在的行。
             if all.len() > MAX_CURSORS && !is_head {
@@ -699,6 +700,7 @@ impl Document {
                 marks: &mut self.marks,
                 parked: &mut self.parked,
                 lsp: &mut self.lsp,
+                run: &mut self.run,
             });
             typing &= transaction.kind == EditKind::Typing;
             first = first.min(transaction.first_offset());
