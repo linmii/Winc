@@ -1,7 +1,8 @@
-# 文本处理插件（API v1）
+# 文本处理插件（API v1 / v2）
 
 本 fork 提供基于 Rhai 1.27.0 / Grain 的本地文本插件。用户无需安装 Rhai、Node.js 或 Python。
 脚本接收选中文本，返回替换后的字符串；不选择文字时处理全文。
+API v2 还允许清单声明由宿主执行的编辑动作，例如无需读取全文的“清空文件内容”。
 
 ## 安装与使用
 
@@ -54,7 +55,7 @@ plugins/
 插件源码、字典和 ZIP 在 [Winc-plugin](https://github.com/linmii/Winc-plugin) 独立维护。
 Winc 保留插件运行时和宿主接口，便携包不再预装插件。已有安装中的插件目录继续有效。
 
-目前提供去除重复行、删除空白行、JSON / JSONC 按键名排序、简繁互转。
+目前提供去除重复行、删除空白行、JSON / JSONC 按键名排序、简繁互转、清空文件内容。
 具体用法和选项以 Winc-plugin 的说明为准。
 
 在 Winc-plugin 仓库运行 `pwsh -NoProfile -File scripts/package.ps1` 可打包全部插件，
@@ -102,6 +103,33 @@ options.prefix + text.to_upper()
 一个包最多提供 32 个命令，可以复用同一个脚本。
 
 ## 脚本接口
+
+### API v2：清空全文
+
+`clear-document` 忽略当前选区，清空当前文本标签的全部内容。只清空编辑缓冲，
+保存仍由用户控制；支持一次撤销和重做，撤销时恢复原有选区。空文档不增加撤销记录，
+只读文档拒绝执行。脚本的 64 MiB / 256 选区上限不适用于此动作。
+
+```json
+{
+  "id": "winc.clear-file-content",
+  "name": "清空文件内容 / Clear File Content",
+  "version": "1.0.0",
+  "api_version": 2,
+  "commands": [{
+    "id": "clear-file-content",
+    "title": "清空文件内容 / Clear File Content",
+    "action": "clear-document"
+  }]
+}
+```
+
+此插件只需 `plugin.json`，不需要 `.rhai`。每条命令必须二选一声明 `script` 或 `action`；
+宿主动作不接受脚本选项。目前唯一支持的动作是 `clear-document`，其他动作会被拒绝。
+新宿主继续支持 API v1 文本脚本；仅支持 API v1 的旧版 Winc 无法加载此插件，需要先更新应用。
+文档清空使用编辑器快照撤销，不把被删除的全文复制为脚本字符串，支持已经打开的大文件。
+
+### 文本脚本
 
 每次调用均有全新的作用域，以下变量由宿主提供：
 
@@ -153,4 +181,4 @@ rtk cargo test -p winc-plugin
 rtk cargo test -p winc-app plugins
 ```
 
-API v1 仅开放文本处理。文件访问、网络调用、事件订阅和自定义界面需要后续单独设计接口和版本约定。
+API v1 开放文本处理，API v2 增加上述明确声明的宿主动作。文件访问、网络调用、事件订阅和自定义界面需要后续单独设计接口和版本约定。

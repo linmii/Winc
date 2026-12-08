@@ -31,7 +31,7 @@ pub struct Manifest {
     pub name: String,
     /// Plugin author's version label.
     pub version: String,
-    /// Host API version. This implementation supports version 1.
+    /// Host API version: 1 for text scripts; 2 also supports explicit host actions.
     pub api_version: u32,
     /// Commands exposed to the command palette and keyboard settings.
     pub commands: Vec<Command>,
@@ -40,7 +40,15 @@ pub struct Manifest {
     pub resources: Vec<String>,
 }
 
-/// One text transformation. Each invocation evaluates the named script.
+/// A bounded editor operation that does not read document text into a script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HostAction {
+    /// Clear the entire active document with undo, regardless of its selections or size.
+    ClearDocument,
+}
+
+/// One text script or explicit host action. Exactly one entry point must be declared.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Command {
@@ -49,7 +57,11 @@ pub struct Command {
     /// Command palette label.
     pub title: String,
     /// Relative `.rhai` file path within the package.
-    pub script: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    /// API v2 operation executed by Winc, without running a script or reading the whole text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<HostAction>,
     /// Default scalar options visible to the script as `options`.
     #[serde(default)]
     pub options: BTreeMap<String, serde_json::Value>,
@@ -86,8 +98,17 @@ impl Plugin {
             .iter()
             .find(|c| c.id == input.command)
             .ok_or_else(|| Error("Unknown plugin command".into()))?;
+        let script = command
+            .script
+            .as_ref()
+            .filter(|_| command.action.is_none())
+            .ok_or_else(|| Error("Host actions must be executed by Winc".into()))?;
+        let program = self
+            .programs
+            .get(script)
+            .ok_or_else(|| Error("Plugin script is not loaded".into()))?;
         runtime::execute(
-            &self.programs[&command.script],
+            program,
             input,
             &command.options,
             cancel,
@@ -202,7 +223,7 @@ fn reject_link(path: &Path) -> Result<(), Error> {
 fn parse(bytes: &[u8]) -> Result<Manifest, Error> {
     let manifest: Manifest = serde_json::from_slice(bytes).map_err(|e| Error(e.to_string()))?;
     if !valid_id(&manifest.id)
-        || manifest.api_version != 1
+        || !matches!(manifest.api_version, 1 | 2)
         || manifest.name.trim().is_empty()
         || manifest.name.len() > 256
         || manifest.version.is_empty()
@@ -212,7 +233,7 @@ fn parse(bytes: &[u8]) -> Result<Manifest, Error> {
         || manifest.resources.len() > MAX_RESOURCES
     {
         return Err(Error(
-            "Invalid plugin metadata or unsupported API version (expected 1)".into(),
+            "Invalid plugin metadata or unsupported API version (expected 1 or 2)".into(),
         ));
     }
     let mut ids = HashSet::new();
@@ -229,17 +250,28 @@ fn parse(bytes: &[u8]) -> Result<Manifest, Error> {
         {
             return Err(Error("Invalid or duplicate plugin command".into()));
         }
-        let path = relative(&command.script)?;
-        if path.extension().is_none_or(|e| e != "rhai") {
-            return Err(Error(
-                "Plugin entry points must be .rhai source files".into(),
-            ));
+        match (&command.script, command.action) {
+            (Some(script), None) => {
+                let path = relative(script)?;
+                if path.extension().is_none_or(|e| e != "rhai") {
+                    return Err(Error(
+                        "Plugin entry points must be .rhai source files".into(),
+                    ));
+                }
+            }
+            (None, Some(_)) if manifest.api_version == 2 && command.options.is_empty() => {}
+            _ => {
+                return Err(Error(
+                    "Declare either a script or an API v2 host action without script options"
+                        .into(),
+                ));
+            }
         }
     }
     let mut files: HashSet<_> = manifest
         .commands
         .iter()
-        .map(|command| command.script.to_lowercase())
+        .filter_map(|command| command.script.as_ref().map(|script| script.to_lowercase()))
         .collect();
     for resource in &manifest.resources {
         relative(resource)?;
@@ -263,17 +295,17 @@ fn prepare(
     let mut resources = BTreeMap::new();
     let mut total_bytes = 0;
     for command in &manifest.commands {
-        if programs.contains_key(&command.script) {
+        let Some(script) = &command.script else {
+            continue;
+        };
+        if programs.contains_key(script) {
             continue;
         }
-        let bytes = read(
-            &command.script,
-            MAX_SCRIPT.min(MAX_PACKAGE_FILES - total_bytes),
-        )?;
+        let bytes = read(script, MAX_SCRIPT.min(MAX_PACKAGE_FILES - total_bytes))?;
         total_bytes += bytes.len();
         let source = std::str::from_utf8(&bytes).map_err(|e| Error(e.to_string()))?;
-        programs.insert(command.script.clone(), Arc::new(runtime::compile(source)?));
-        sources.insert(command.script.clone(), bytes);
+        programs.insert(script.clone(), Arc::new(runtime::compile(source)?));
+        sources.insert(script.clone(), bytes);
     }
     for name in &manifest.resources {
         let bytes = read(name, MAX_RESOURCE.min(MAX_PACKAGE_FILES - total_bytes))?;

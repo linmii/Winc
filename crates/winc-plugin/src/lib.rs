@@ -1,4 +1,4 @@
-//! Text-only plugins: validated local packages and bounded Rhai Grain execution.
+//! Local text plugins: bounded Rhai Grain scripts and explicit editor actions.
 //!
 //! Plugins receive a text snapshot and return a string. The application owns document edits,
 //! undo, command registration and shortcuts; scripts never receive editor internals.
@@ -10,7 +10,9 @@
 mod package;
 mod runtime;
 
-pub use package::{Catalog, Command, Manifest, Plugin, install, load, set_enabled, uninstall};
+pub use package::{
+    Catalog, Command, HostAction, Manifest, Plugin, install, load, set_enabled, uninstall,
+};
 pub use runtime::{Input, MAX_TEXT_BYTES, execution_timeout};
 
 /// A package validation, installation or script execution error.

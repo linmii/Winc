@@ -264,6 +264,17 @@ impl App {
         let Some((plugin, command)) = keymap::plugins::command(slot) else {
             return;
         };
+        if let Some(action) = plugin
+            .manifest
+            .commands
+            .iter()
+            .find(|entry| entry.id == command)
+            .and_then(|entry| entry.action)
+        {
+            // 宿主动作不收集选区或读取全文，因此清空大文件不受脚本输入上限限制。
+            self.run_plugin_host_action(slot, action);
+            return;
+        }
         let Some(doc) = self.editor.active() else {
             self.flash(t!("plugin-no-document"));
             return;
@@ -388,6 +399,36 @@ impl App {
             })();
             let _ = sender.send(Outcome::Edited(cancel, result));
         });
+    }
+
+    fn run_plugin_host_action(&mut self, slot: usize, action: winc_plugin::HostAction) {
+        let Some(doc) = self.editor.active() else {
+            self.flash(t!("plugin-no-document"));
+            return;
+        };
+        let id = doc.id;
+        let mut result = Ok(false);
+        let applied = self.apply_background_edit(id, |doc, _top| {
+            result = match action {
+                winc_plugin::HostAction::ClearDocument => doc.clear_content(),
+            };
+            result.as_ref().ok().map(|_| 0)
+        });
+        match result {
+            Err(error) => self.notify(NoticeKind::Error, t!("plugin-error", error = error)),
+            Ok(changed) if applied => {
+                if changed {
+                    self.end_stale_text_drag();
+                }
+                let title = keymap::Action::Plugin(slot).title();
+                self.flash(if changed {
+                    t!("plugin-applied", name = title.as_ref())
+                } else {
+                    t!("plugin-unchanged").to_owned()
+                });
+            }
+            Ok(_) => {}
+        }
     }
 
     pub(in crate::app) fn cancel_plugin(&mut self) {

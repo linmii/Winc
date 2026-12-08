@@ -111,7 +111,7 @@ fn invalid_packages_never_leave_a_partial_installation() {
     let manifest = fs::read_to_string(source.join("plugin.json")).unwrap();
     for bad in [
         manifest.replace("main.rhai", "../outside.rhai"),
-        manifest.replace("api_version\":1", "api_version\":2"),
+        manifest.replace("api_version\":1", "api_version\":3"),
         manifest.replace("test.transform", "../escape"),
     ] {
         fs::write(source.join("plugin.json"), bad).unwrap();
@@ -296,4 +296,60 @@ fn zip_import_validates_paths_and_copies_only_declared_files() {
         assert!(install(&dir.0.join("other"), &archive).is_err());
     }
     assert!(!dir.0.join("escaped.txt").exists());
+}
+
+#[test]
+fn host_action_packages_install_from_directory_and_zip_without_scripts() {
+    let dir = Temp::new();
+    let source = dir.0.join("source");
+    fs::create_dir(&source).unwrap();
+    let manifest = r#"{
+        "id":"test.clear", "name":"Clear", "version":"1.0.0", "api_version":2,
+        "commands":[{"id":"clear", "title":"Clear Document", "action":"clear-document"}]
+    }"#;
+    fs::write(source.join("plugin.json"), manifest).unwrap();
+    let archive = dir.0.join("clear.zip");
+    zip_file(&archive, &[("plugin.json", manifest)]);
+    for (index, source) in [source, archive].iter().enumerate() {
+        let root = dir.0.join(format!("installed-{index}"));
+        install(&root, source).unwrap();
+        let catalog = load(&root);
+        assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
+        let plugin = &catalog.plugins[0];
+        let command = &plugin.manifest.commands[0];
+        assert_eq!(command.action, Some(HostAction::ClearDocument));
+        assert!(command.script.is_none());
+        assert!(
+            plugin
+                .run(input("abc", "\n", "clear"), Arc::default())
+                .is_err()
+        );
+        set_enabled(&root, "test.clear", false).unwrap();
+        assert!(!load(&root).plugins[0].enabled);
+        uninstall(&root, "test.clear").unwrap();
+    }
+}
+
+#[test]
+fn host_action_manifests_reject_ambiguous_or_unsupported_entry_points() {
+    let dir = Temp::new();
+    let source = dir.package("text");
+    for (version, entry) in [
+        (1, r#""action":"clear-document""#),
+        (2, r#""action":"unknown""#),
+        (2, r#""action":"clear-document", "script":"main.rhai""#),
+        (2, r#""action":"clear-document", "options":{"unused":true}"#),
+        (2, r#""script":null"#),
+    ] {
+        let manifest = format!(
+            r#"{{"id":"test.clear", "name":"Clear", "version":"1", "api_version":{version},
+            "commands":[{{"id":"clear", "title":"Clear", {entry}}}]}}"#
+        );
+        fs::write(source.join("plugin.json"), manifest).unwrap();
+        assert!(
+            install(&dir.0.join("installed"), &source).is_err(),
+            "{entry}"
+        );
+        assert!(!dir.0.join("installed/test.clear").exists());
+    }
 }

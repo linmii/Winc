@@ -15,6 +15,59 @@ use crate::Command;
 use crate::editing::folding::Tracked;
 
 impl Document {
+    /// 清空全文并保留一次撤销快照，不读取选区字符串，也不受 [`EDIT_LIMIT`] 限制。
+    /// 空文档返回 `Ok(false)`，不增加撤销记录；原选区在撤销时恢复。
+    ///
+    /// # Errors
+    /// 文档不可编辑、原文件已变化、仍有当前临时编辑或无法复制快照时返回错误，不清空文本。
+    pub fn clear_content(&mut self) -> Result<bool, String> {
+        if let Some(reason) = self.readonly_reason() {
+            return Err(reason.to_owned());
+        }
+        if !self.edits_text() {
+            return Err("The active document does not contain editable text".into());
+        }
+        if matches!(&self.text, Content::Large(large) if large.original_changed()) {
+            return Err("The file changed on disk; reload it before clearing".into());
+        }
+        if self.history.in_provisional() && !self.history.provisional_foreign() {
+            return Err("Finish the current temporary edit before clearing the document".into());
+        }
+        let end = self.text.end_pos();
+        if end == 0 {
+            return Ok(false);
+        }
+        let saved = snapshot(&self.text)
+            .ok_or_else(|| "Cannot create an undo snapshot for the document".to_owned())?;
+        let held = match &saved {
+            Content::Large(large) => large.held_bytes(),
+            Content::Rope(rope) => rope.len_bytes(),
+        };
+        let mut transaction = Transaction::replaced(self.selection, Selection::point(0), held);
+        transaction.extra_before = self.extra_selections().to_vec();
+        self.keep_provisional_for_command();
+        // 直接删除文本片段；书签、其他窗格和 LSP 仍通过普通编辑的跟踪逻辑更新。
+        Tracked {
+            text: &mut self.text,
+            folds: &mut self.folds,
+            bookmarks: &mut self.bookmarks,
+            whole: &mut self.whole,
+            marks: &mut self.marks,
+            parked: &mut self.parked,
+            lsp: &mut self.lsp,
+        }
+        .replace(0, end, "");
+        self.history.push(transaction);
+        self.replaced.push((self.history.version(), saved));
+        self.forget_replaced();
+        self.after_change(0);
+        self.selection = Selection::point(0);
+        self.restore_extra(Vec::new());
+        self.goal_cell = None;
+        self.scroll_x = 0.0;
+        Ok(true)
+    }
+
     /// 选区合计超过 [`EDIT_LIMIT`] 时不能执行 `command` 的原因；可以按整体替换执行，或没有
     /// 超过上限时返回 `None`。
     pub(super) fn oversized_blocked(&self, command: &Command) -> Option<&'static str> {
