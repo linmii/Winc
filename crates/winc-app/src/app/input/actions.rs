@@ -9,7 +9,6 @@ use winc_preview::markdown::paragraph::Kind;
 use winit::keyboard::NamedKey;
 
 use super::*;
-use crate::field::TextField;
 use crate::keymap::{Action, Context, Group};
 use crate::layout::{PanelButton, SearchButton, SettingsPage, SidebarView};
 
@@ -27,6 +26,9 @@ impl App {
         // 就地重命名期间，编辑名称的命令由 `run` 限制在名称之内，其余命令先确认重命名。
         if self.lsp_renaming() && !renames_inline(action) {
             self.commit_lsp_rename();
+        }
+        if self.run_field_action(action) {
+            return true;
         }
         // 「未提交的更改」中编辑的命令（复制、粘贴、撤销等）交给当前段，按差异标签处理。
         if action.group() == crate::keymap::Group::Edit
@@ -48,27 +50,6 @@ impl App {
             }
         };
         let panel = self.key_context() == Context::Panel;
-        // 焦点在终端的输入框里：编辑用的快捷键作用于输入框。输入框沿用终端的键位，复制、粘贴键
-        // 对应终端的复制、粘贴命令，同样作用于输入框。
-        if matches!(self.focus, Focus::TerminalFind | Focus::TerminalRename)
-            && matches!(
-                action,
-                Copy | Cut | Paste | TerminalCopy | TerminalPaste | SelectAll | Undo | Redo
-            )
-        {
-            match action {
-                Copy | TerminalCopy => self.copy_field(false),
-                Cut => self.copy_field(true),
-                Paste | TerminalPaste => self.paste(),
-                SelectAll => self.edit_field(|field| {
-                    field.select_all();
-                    false
-                }),
-                Undo => self.edit_field(TextField::undo),
-                _ => self.edit_field(TextField::redo),
-            }
-            return true;
-        }
         // 焦点在终端里：复制、全选作用于终端的选区（粘贴见 `paste`）。
         if self.focus == Focus::Terminal {
             match action {
@@ -147,6 +128,7 @@ impl App {
             ClearRecent => self.ask_clear_recent(),
             OpenRecentFile => self.open_recent_files(),
             Save => self.save_active(),
+            SaveWithoutFormatting => self.save_active_as_is(),
             SaveAll => self.save_all(),
             SaveAs => {
                 if let Some(id) = self
@@ -298,6 +280,7 @@ impl App {
             MarkdownQuote => self.markdown_paragraph(Kind::Quote),
             MarkdownOrderedList => self.markdown_paragraph(Kind::Ordered),
             MarkdownBulletList => self.markdown_paragraph(Kind::Bullet),
+            MarkdownToggleTask => self.markdown_toggle_task(),
             MarkdownCodeBlock => self.markdown_fenced("```"),
             MarkdownMathBlock => self.markdown_fenced("$$"),
             MarkdownTable => self.markdown_table(),
@@ -798,7 +781,7 @@ impl App {
     pub(in crate::app) fn action_available(&self, action: Action) -> bool {
         match action {
             Action::Plugin(slot) => return self.plugin_available(slot),
-            Action::Save | Action::SaveAs
+            Action::Save | Action::SaveWithoutFormatting | Action::SaveAs
                 if self.editor.active().is_some_and(|doc| doc.terminal) =>
             {
                 return false;
@@ -957,7 +940,9 @@ impl App {
             }
             _ => {}
         }
-        self.module_enabled(action.module())
+        // 终端报错标记同样产生问题：语言服务器模块关闭时仍可在问题之间移动。
+        let problem = matches!(action, Action::LspNextProblem | Action::LspPreviousProblem);
+        problem && self.marks_terminal_errors() || self.module_enabled(action.module())
     }
 
     /// 模块 `module` 是否开着；不属于任何模块（`None`）时总是开着。

@@ -444,7 +444,7 @@ impl App {
                 let warning = if names == [tool.as_str()] {
                     t!("format-tool-not-installed").to_owned()
                 } else {
-                    let names = names.join(t!("format-tool-list-separator"));
+                    let names = winc_editor::format::tool_list(&names);
                     t!("format-tool-not-installed-names", names = names)
                 };
                 (Some(warning), tools)
@@ -545,7 +545,9 @@ impl App {
             | Setting::GitOpenWorktree
             | Setting::GitLogPlacement
             | Setting::GitPullMode
+            | Setting::StartupView
             | Setting::AiProtocol
+            | Setting::AiCommitPrompt
             | Setting::DropFolder
             | Setting::TreeSortOrder
             | Setting::FindInFiles
@@ -578,6 +580,7 @@ impl App {
                     Setting::VimKey(c) => MenuTarget::VimKey(c),
                     Setting::GitOpenWorktree => MenuTarget::OpenWorktree,
                     Setting::GitPullMode => MenuTarget::PullMode,
+                    Setting::StartupView => MenuTarget::StartupView,
                     Setting::AiProtocol => MenuTarget::AiProtocol,
                     Setting::GitLogPlacement => MenuTarget::LogPlacement,
                     Setting::DropFolder => MenuTarget::DropFolder,
@@ -590,6 +593,7 @@ impl App {
                     Setting::SmoothCaret => MenuTarget::SmoothCaret,
                     Setting::Zoom => MenuTarget::Zoom,
                     Setting::BackgroundImage => MenuTarget::BackgroundImage,
+                    Setting::AiCommitPrompt => MenuTarget::CommitPrompt,
                     Setting::BackgroundFit => MenuTarget::BackgroundFit,
                     Setting::TextWidth => MenuTarget::TextWidth,
                     Setting::SplitPreviewPosition => MenuTarget::SplitPreviewPosition,

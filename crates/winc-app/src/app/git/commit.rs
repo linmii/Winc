@@ -14,7 +14,7 @@ mod ignore;
 mod reformat;
 mod strip;
 pub(in crate::app) use actions::COMMITTED_SHOWN;
-pub(crate) use actions::{PUSH_PREVIEW, PushIntent, RollbackTo, SyncState};
+pub(crate) use actions::{PUSH_PREVIEW, PushIntent, PushSource, RollbackTo, SyncState};
 pub(crate) use compose::{AUTHOR_COMMITS, OWN_MESSAGES};
 pub use ignore::IgnoreKind;
 mod history;
@@ -416,6 +416,8 @@ pub(crate) struct CommitShift {
 pub(crate) struct CommitMotion {
     /// 动画期间画的各行：展开时是展开以后的，收起时是收起之前的。
     pub rows: Rc<CommitRows>,
+    /// 开始动画时的 [`App::commit_rows_version`]：`rows` 引用当时仓库状态中的下标。
+    pub version: (u64, u64),
     /// 展开或收起的组、目录在 `rows` 里的下标。
     pub parent: usize,
     /// 露出或收回的行数。

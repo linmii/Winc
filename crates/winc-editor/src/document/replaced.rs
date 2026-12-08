@@ -55,6 +55,7 @@ impl Document {
             marks: &mut self.marks,
             parked: &mut self.parked,
             lsp: &mut self.lsp,
+            run: &mut self.run,
         }
         .replace(0, end, "");
         self.history.push(transaction);
@@ -111,6 +112,7 @@ impl Document {
             marks: &mut self.marks,
             parked: &mut self.parked,
             lsp: &mut self.lsp,
+            run: &mut self.run,
         };
         for &(from, to) in ranges.iter().rev() {
             text.replace(from, to - from, &inserted);
@@ -152,6 +154,7 @@ impl Document {
             return;
         };
         std::mem::swap(&mut self.text, saved);
+        self.run = None;
         self.reset_lsp_text();
         self.whole.forget();
         self.clear_folds();

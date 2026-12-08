@@ -11,6 +11,7 @@ mod compare;
 mod details;
 mod file_diff;
 mod filter;
+mod follow;
 mod frame;
 mod keys;
 pub(crate) mod menus;
@@ -28,8 +29,10 @@ pub(in crate::app) use file_diff::{
 pub(crate) use frame::LogFrame;
 pub(crate) use tree::FILES_TITLE;
 
-pub(crate) use branches::{BRANCH_ROW, BranchRow, PanelFold};
-pub(crate) use columns::{AUTHOR_PAD, LogColumn, author_fit, log_author_width};
+pub(crate) use branches::{BRANCH_ROW, BranchRow, PanelFold, name_matches};
+pub(crate) use columns::{
+    AUTHOR_PAD, AVATAR_W, LogColumn, SUBJECT_MIN, author_fit, log_author_width,
+};
 pub(crate) use details::{FileFolds, LogFileRow, RowName, dirs_open, path_tree_rows};
 pub(crate) use filter::{LogPill, since_label};
 pub(crate) use parts::{
@@ -101,6 +104,12 @@ pub enum LogTarget {
     Child(usize),
     /// 详情中的提交号，点击时复制完整的提交号。
     CopyOid,
+    /// 分支比较中另一方的名称，点击时换一个。
+    CompareTarget,
+    /// 分支比较中的「交换两方」。
+    CompareSwap,
+    /// 详情中折叠着的提交说明下面的「展开」。
+    ToggleMessage,
     /// 列表标题栏右端的「刷新」。
     Refresh,
     /// 列表标题栏的提交筛选输入框。
@@ -163,6 +172,11 @@ pub(crate) struct TextRun {
     pub full: Option<String>,
     /// 是否为上一行自动折行后的续行；复制时与上一行直接连接，不加换行符。
     pub soft: bool,
+    /// 该行属于第几段原文，自上而下编号：说明的第一行为 0，正文各段从 1 起，作者、邮箱、时间固定
+    /// 在其后（[`AUTHOR_BLOCK`]），正文取回、展开前后编号不变。
+    pub block: usize,
+    /// 该行第一个字在本段中是第几个字（从 0 起）。
+    pub start: usize,
 }
 
 impl TextRun {
@@ -177,14 +191,30 @@ impl TextRun {
         }
         self.edges.len()
     }
+
+    /// 返回本行第 `index` 个字符之前的位置。截短显示的行（邮箱）末尾按完整内容的末尾记录，栏宽
+    /// 变化后整段仍然选中。
+    pub(crate) fn point(&self, index: usize) -> TextPoint {
+        let ch = match &self.full {
+            Some(full) if index == self.edges.len() => full.chars().count(),
+            _ => self.start + index,
+        };
+        TextPoint {
+            block: self.block,
+            ch,
+        }
+    }
 }
 
-/// 详情中文字选区的一端。
+/// 作者一段的编号（[`TextRun::block`]）；邮箱、时间依次加一、加二。取最大值附近，正文段数不会达到。
+pub(crate) const AUTHOR_BLOCK: usize = usize::MAX - 2;
+
+/// 详情中文字选区的一端：按原文记录，与折行无关，栏宽、字号变化或展开说明后仍指向同一处。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct TextPoint {
-    /// 所在行（`LogState::runs` 的下标）。
-    pub run: usize,
-    /// 行内位置：位于第几个字符之前（从 0 起）。
+    /// 所在的段（[`TextRun::block`]）。
+    pub block: usize,
+    /// 段内位置：位于第几个字符之前（从 0 起）。
     pub ch: usize,
 }
 
@@ -207,8 +237,11 @@ pub enum LogConfirmed {
     DropStash(Box<winc_editor::git::Stash>),
     /// 删除指定仓库中已确认的储藏提交。
     DropStashes(Box<(PathBuf, Vec<String>)>),
-    /// 删除一个本地分支；第二项为真时连同未合并的提交一并删除（[`App::run_delete_branch`]）。
-    DeleteBranch(String, bool),
+    /// 删除一个本地分支；第二项为真时连同未合并的提交一并删除；第三项为真时一并删除该分支
+    /// 自己的上游远程分支（[`App::run_delete_branch`]）。
+    DeleteBranch(String, bool, bool),
+    /// 删除一个远程跟踪分支（`origin/dev`）；第二项是确认时勾选要一并删除的同名本地分支。
+    DeleteRemoteBranch(String, Option<String>),
     /// 删除一个标签。
     DeleteTag(String, winc_editor::git::TagTarget),
     /// 移除一个远程仓库。
@@ -366,7 +399,9 @@ pub(crate) struct LogState {
     ///
     /// 焦点位于提交列表时为 `None`。
     pub file: Option<usize>,
-    /// 双击时改动文件尚未读取完成的提交；读取完成后打开其第一个文件。
+    /// 展开了完整说明的提交；其余提交的长说明折叠。
+    pub expanded: Option<String>,
+    /// 双击（或文件历史中选中）时改动文件尚未读取完成的提交；读取完成后打开其第一个文件。
     open_first: Option<String>,
     /// 要选中但尚未读取到的提交：日志标签与目标（逐行追溯、父提交或提交图连线触发）。
     seek: Option<(DocumentId, arrive::SeekTarget)>,
@@ -404,6 +439,9 @@ pub(crate) struct LogState {
     /// 按已读取的提交中最宽的作者名字算出的作者一列宽度，和算它时的依据（见
     /// [`AuthorFitKey`]）；绘制时更新。
     pub author_fit: Option<(AuthorFitKey, f32)>,
+    /// 列表当前放得下的作者一列最大宽度（逻辑像素）；绘制时更新。拖宽过的作者一列超出它时按它
+    /// 绘制，列表变宽后恢复。
+    pub author_room: f32,
     /// 时间一列的宽度，和算它时的字号、界面语言；绘制时更新。
     pub date_fit: Option<((u32, winc_i18n::Locale), f32)>,
     /// 分支面板里名字截短了的行（[`App::log_branch_rows`] 的下标）；悬停时提示全名。
@@ -544,6 +582,7 @@ impl Default for LogState {
             tree: None,
             diff_request: 0,
             file: None,
+            expanded: None,
             open_first: None,
             seek: None,
             clipped: None,
@@ -560,6 +599,7 @@ impl Default for LogState {
             branches_w: None,
             author_w: None,
             author_fit: None,
+            author_room: 0.0,
             date_fit: None,
             long_branches: Vec::new(),
             files: tree::FilesPanel::default(),
@@ -996,7 +1036,7 @@ impl App {
                     }
                     _ => {
                         self.clear_log_compare();
-                        self.select_log_row(row);
+                        self.browse_log_row(row);
                     }
                 }
             }
@@ -1027,6 +1067,16 @@ impl App {
                 }
             }
             LogTarget::Child(i) => self.press_log_child(i),
+            LogTarget::CompareTarget => self.open_compare_target_picker(),
+            LogTarget::CompareSwap => self.swap_compared_branches(),
+            LogTarget::ToggleMessage => {
+                let oid = (self.log_view())
+                    .and_then(|view| view.selected_oid())
+                    .map(str::to_owned);
+                let expanded = &mut self.git.log.expanded;
+                *expanded = oid.filter(|oid| expanded.as_ref() != Some(oid));
+                self.request_redraw();
+            }
             LogTarget::CopyOid => {
                 let oid = self
                     .log_doc()

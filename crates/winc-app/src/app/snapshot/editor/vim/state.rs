@@ -7,7 +7,8 @@ fn vim_search_does_not_persist_its_implicit_regex_mode() {
     let (mut app, dir) = vim_app("vim-regex-preference", "one1 two22\n");
     let state_path = dir.join("state.json");
     app.store.state_path = Some(state_path.clone());
-    find(&mut app, "/", r"\d\+");
+    // Vim 默认在独立输入条中查找，提交后临时启用正则高亮，不改变用户保存的偏好。
+    search(&mut app, "/", r"\d\+");
     assert!(app.bars.search.regex);
     assert!(!app.state.search_regex);
     app.prepare_exit();
@@ -38,10 +39,15 @@ fn histories_are_read_at_start_and_written_on_blur_and_exit() {
     assert_eq!(app.bars.goto_input.as_ref().unwrap().text(), "3");
     app.submit_prompt();
     assert_eq!(line(&app), 2);
+    keys(&mut app, "/");
+    assert!(app.vim_prompt_key(&up, ""));
+    assert_eq!(app.bars.goto_input.as_ref().unwrap().text(), "one");
+    app.submit_prompt();
+    assert_eq!(line(&app), 0);
 
     // 新的条目在窗口失去焦点和退出前写入，进程意外中止时不丢失；重复的条目移到最后。
     ex(&mut app, "2");
-    find(&mut app, "/", "three");
+    search(&mut app, "/", "three");
     assert_eq!(app.state.vim_commands, ["1", "3"]);
     app.focus_changed(false);
     assert_eq!(app.state.vim_commands, ["1", "3", "2"]);

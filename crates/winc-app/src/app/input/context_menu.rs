@@ -25,9 +25,11 @@ mod checks;
 mod labels;
 mod menu_icon;
 mod menus;
+mod paths;
 mod popup;
 mod present;
 mod run;
+mod targets;
 #[cfg(test)]
 mod tests;
 
@@ -147,6 +149,10 @@ pub enum MenuCommand {
     OpenFiles,
     /// 文件树里正好选中两个文件时：并排比较它们。
     CompareFiles,
+    /// 保存右键点击的标签。
+    Save,
+    /// 为右键点击的标签选择新的保存路径。
+    SaveAs,
     Close,
     CloseOthers,
     CloseRight,
@@ -329,6 +335,9 @@ pub enum MenuCommand {
     /// 设置中「打开工作树」菜单的一项，参数为
     /// [`WorktreeOpen::ALL`](winc_config::WorktreeOpen::ALL) 中的序号（从 0 起）。
     OpenWorktree(usize),
+    /// 设置中「启动页面」菜单的一项，参数为 [`StartupView::ALL`](winc_config::StartupView::ALL)
+    /// 中的序号（从 0 起）。
+    StartupView(usize),
     /// 设置中「拉取方式」菜单的一项，参数为 [`PullMode::ALL`](winc_config::PullMode::ALL) 中的
     /// 序号（从 0 起）。
     PullMode(usize),
@@ -368,6 +377,10 @@ pub enum MenuCommand {
     BackgroundChoose,
     /// 背景图片菜单：不使用背景图片。
     BackgroundNone,
+    /// 提交信息提示词菜单：在编辑区编辑。
+    CommitPromptEdit,
+    /// 提交信息提示词菜单：恢复内置的提示词。
+    CommitPromptReset,
     /// 设置中「背景显示方式」菜单的一项，参数为
     /// [`BackgroundFit::ALL`](winc_config::BackgroundFit::ALL) 中的序号（从 0 起）。
     BackgroundFit(usize),
@@ -558,6 +571,10 @@ pub enum MenuCommand {
     LogCopyMessage,
     /// 日志里的提交：复制它的补丁（`git format-patch`）。
     LogCopyPatch,
+    /// 在浏览器中打开远程仓库里的这个提交。
+    LogOpenInBrowser,
+    /// 复制远程仓库里这个提交的网页链接。
+    LogCopyWebLink,
     /// 日志里改动的一个文件：把它在这个提交里的版本和工作区里的版本并排比较。
     LogCompareWithLocal,
     /// 日志：转到提交号、分支或标签。
@@ -635,6 +652,8 @@ pub enum MenuCommand {
     TreeCollapseAll,
     /// 文件树工具栏的「⋯」：定位当前文件。
     TreeLocate,
+    /// 打开文件树的过滤框。
+    TreeFilter,
     SelectAll,
     /// Markdown 预览：把光标放到右键点中的字在原文中的位置，切回文字（只看预览时改为分栏）。
     RevealSource,
@@ -750,6 +769,8 @@ impl MenuCommand {
             MenuCommand::Rename => t!("cmd-rename-file"),
             MenuCommand::Delete => t!("cmd-delete-file"),
             MenuCommand::Download => t!("menu-download"),
+            MenuCommand::Save => t!("cmd-save"),
+            MenuCommand::SaveAs => t!("cmd-save-as"),
             MenuCommand::Close => t!("common-close"),
             MenuCommand::CloseOthers => t!("cmd-close-other-tabs"),
             MenuCommand::SplitRight => t!("cmd-split-right"),
@@ -893,6 +914,8 @@ impl MenuCommand {
             MenuCommand::LogShowInLog => t!("menu-log-show-in-log"),
             MenuCommand::LogCopyMessage => t!("menu-log-copy-message"),
             MenuCommand::LogCopyPatch => t!("menu-log-copy-patch"),
+            MenuCommand::LogOpenInBrowser => t!("git-open-in-browser"),
+            MenuCommand::LogCopyWebLink => t!("git-copy-web-link"),
             MenuCommand::LogCompareWithLocal => t!("menu-log-compare-with-local"),
             MenuCommand::ToggleBlame => t!("menu-git-blame"),
             MenuCommand::MergeBlame(_) => t!("menu-git-blame"),
@@ -929,6 +952,7 @@ impl MenuCommand {
             MenuCommand::TreeRefresh => t!("workspace-tree-tool-refresh"),
             MenuCommand::TreeCollapseAll => t!("menu-tree-collapse-all"),
             MenuCommand::TreeLocate => t!("menu-tree-locate"),
+            MenuCommand::TreeFilter => t!("menu-tree-filter"),
             MenuCommand::SelectAll => t!("cmd-select-all"),
             MenuCommand::RevealSource => t!("menu-reveal-source"),
             MenuCommand::MarkdownLineNumbers => t!("menu-markdown-line-numbers"),
@@ -995,6 +1019,9 @@ impl MenuCommand {
             MenuCommand::OpenWorktree(i) => winc_config::WorktreeOpen::ALL
                 .get(i)
                 .map_or("", |&choice| crate::layout::open_worktree_label(choice)),
+            MenuCommand::StartupView(i) => winc_config::StartupView::ALL
+                .get(i)
+                .map_or("", |&choice| crate::layout::startup_view_label(choice)),
             MenuCommand::PullMode(i) => winc_config::PullMode::ALL
                 .get(i)
                 .map_or("", |&choice| crate::layout::pull_mode_label(choice)),
@@ -1033,6 +1060,8 @@ impl MenuCommand {
             MenuCommand::MoreRecent => t!("workspace-recent-more"),
             MenuCommand::BackgroundChoose => t!("settings-background-choose"),
             MenuCommand::BackgroundNone => t!("settings-background-none"),
+            MenuCommand::CommitPromptEdit => t!("settings-ai-commit-prompt-edit"),
+            MenuCommand::CommitPromptReset => t!("settings-reset"),
             MenuCommand::PastePlain => t!("menu-paste-plain"),
             MenuCommand::OpenImage => t!("menu-open-image"),
             MenuCommand::CopyImage => t!("menu-copy-image"),
@@ -1132,6 +1161,8 @@ impl MenuCommand {
             MenuCommand::CopyReference => Action::CopyReference,
             MenuCommand::Rename => Action::RenameFile,
             MenuCommand::Delete => Action::DeleteFile,
+            MenuCommand::Save => Action::Save,
+            MenuCommand::SaveAs => Action::SaveAs,
             MenuCommand::Close => Action::CloseTab,
             MenuCommand::CloseOthers => Action::CloseOtherTabs,
             MenuCommand::SplitRight => Action::SplitRight,
@@ -1300,6 +1331,8 @@ pub enum MenuTarget {
     VimKey(char),
     /// 设置的 Git 页中的「打开工作树」。
     OpenWorktree,
+    /// 设置的「通用」页中的「启动页面」。
+    StartupView,
     /// 设置的 Git 页中的「拉取方式」。
     PullMode,
     /// 设置的 AI 页中的「接口协议」。
@@ -1322,6 +1355,8 @@ pub enum MenuTarget {
     Zoom,
     /// 设置的外观页中的「背景图片」。
     BackgroundImage,
+    /// 设置的 AI 页中的「提交信息提示词」。
+    CommitPrompt,
     /// 设置的外观页中的「背景显示方式」。
     BackgroundFit,
     /// 设置中「Markdown 预览正文宽度」的选项菜单。
