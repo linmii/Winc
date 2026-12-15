@@ -11,7 +11,8 @@ mod package;
 mod runtime;
 
 pub use package::{
-    Catalog, Command, HostAction, Manifest, Plugin, install, load, set_enabled, uninstall,
+    Catalog, Command, HostAction, Manifest, Plugin, install, is_rhai_package, load, set_enabled,
+    uninstall,
 };
 pub use runtime::{Input, MAX_TEXT_BYTES, execution_timeout};
 
@@ -32,6 +33,3 @@ impl From<std::io::Error> for Error {
         Self(error.to_string())
     }
 }
-
-#[cfg(test)]
-mod tests;

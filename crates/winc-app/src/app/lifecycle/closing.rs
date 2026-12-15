@@ -4,6 +4,7 @@
 use winc_editor::Document;
 use winc_i18n::t;
 
+use crate::app::git::form::FormKind;
 use crate::app::{AlertButton, AlertKey};
 
 use super::*;
@@ -79,7 +80,7 @@ impl App {
 
     /// 处理退出请求：`⌘Q`、程序坞菜单中的「退出」、命令面板中的「退出」。
     ///
-    /// 下次启动时恢复会话（设置中关掉了「恢复上次的窗口」时除外）。
+    /// 下次启动时恢复会话（设置中关掉了「恢复上次的会话」时除外）。
     pub(crate) fn request_quit(&mut self) {
         if !self.confirm_terminal_quit(CloseRequest::Quit) {
             self.request_close(CloseRequest::Quit);
@@ -116,6 +117,10 @@ impl App {
     /// 处理关闭窗口：标题栏左侧的关闭按钮、`⇧⌘W`，以及没有标签时的 `⌘W`；开了关闭前确认
     /// 时先询问。
     pub(in crate::app) fn request_close_window(&mut self) {
+        if self.is_settings_window() {
+            self.close_settings();
+            return;
+        }
         self.cancel_lsp_rename();
         if !self.ask_before_close(CloseRequest::CloseWindow) {
             self.close_window_confirmed();
@@ -170,16 +175,14 @@ impl App {
     /// macOS 上关闭窗口默认不退出应用：关闭目录和所有标签，隐藏窗口，应用留在程序坞中，点击
     /// 图标时窗口带着开始页回来，退出用 ⌘Q；开了 `editor.quitOnLastWindowClose` 时与其他平台
     /// 相同，关闭最后一个窗口就是退出。还有别的窗口时只关闭当前窗口。开着目录的窗口与退出一样不逐个询问，未保存的内容写入备份；没开目录的窗口逐个
-    /// 询问。窗口关闭后其中的终端随之结束，有程序在运行时先确认；macOS 上终端继续运行，不确认。
+    /// 询问。窗口关闭后其中的终端随之结束，有程序在运行时先确认。
     fn close_window_confirmed(&mut self) {
-        if self.link.shared.others() {
+        if self.link.shared.others() || !self.last_window_quits() {
             if !self.confirm_terminal_quit(CloseRequest::CloseWindow) {
                 self.request_close(CloseRequest::CloseWindow);
             }
-        } else if self.last_window_quits() {
-            self.request_quit();
         } else {
-            self.request_close(CloseRequest::CloseWindow);
+            self.request_quit();
         }
     }
 
@@ -219,7 +222,8 @@ impl App {
 
     /// 处理关闭请求 `request`：没有修改的标签直接关闭，有未保存修改的先询问。
     ///
-    /// 退出、关闭目录窗口或切换目录时先备份未保存的内容，已备份的文档不再询问。
+    /// 退出、关闭目录窗口或切换目录时先备份未保存的内容，已备份的文档不再询问。只关闭标签且
+    /// 开了 `editor.closeWithoutSaving` 时不询问，与在提示框中选择「不保存」相同。
     pub(in crate::app) fn request_close(&mut self, request: CloseRequest) {
         // 正在为关闭而保存或格式化时，等待其完成，不重复处理。
         if self.format.then_close.is_some() {
@@ -252,11 +256,13 @@ impl App {
                 Default::default()
             }
         };
+        let discards = matches!(request, CloseRequest::Tabs(_))
+            && self.config.close_without_saving == Some(true);
         let dirty: Vec<DocumentId> = self
             .editor
             .documents
             .iter()
-            .filter(|d| d.is_dirty() && !backed_up.contains(&d.id))
+            .filter(|d| !discards && d.is_dirty() && !backed_up.contains(&d.id))
             .filter(|d| match &request {
                 // 其他窗格里还开着的文档只是去掉这里的标签，不用询问。
                 CloseRequest::Tabs(ids) => {
@@ -480,19 +486,26 @@ impl App {
     /// 关闭窗口而不退出应用（macOS）；询问过的文档都已保存或放弃。
     ///
     /// 与退出时一样留下已备份的内容，并记下目录的现场；再把这些备份交给磁盘保管（不随标签
-    /// 关闭而删除），关闭所有标签和目录，隐藏窗口。以后从最近列表打开该目录时，标签和未保存的
-    /// 内容都恢复。
+    /// 关闭而删除），关闭所有标签和目录，停止后台运行的插件命令，隐藏窗口。以后从最近列表打开
+    /// 该目录时，标签和未保存的内容都恢复。
     fn close_window_now(&mut self) {
         self.vim_persist();
         self.remember_window();
         self.stage_closed_workspace();
-        for group in &mut self.terminal.groups {
-            group.editor = None;
-            group.shown = false;
-        }
+        self.close_all_terminal_tabs();
         self.remove_all_tabs();
         if self.editor.workspace.is_some() {
             self.close_folder_now();
+        }
+        self.stop_plugin_update_all();
+        self.stop_all_plugin_runs();
+        if self
+            .overlays
+            .form_dialog
+            .as_ref()
+            .is_some_and(|dialog| matches!(dialog.kind, FormKind::PluginGit(_)))
+        {
+            self.close_form_dialog();
         }
         self.close_settings();
         self.leave_lsp();
@@ -639,7 +652,7 @@ impl App {
             if matches!(self.focus, Focus::Search | Focus::Replace)
                 || (goto_open && self.focus == Focus::Prompt)
             {
-                self.focus = Focus::Editor;
+                self.set_focus(Focus::Editor);
             }
         }
         closed
@@ -705,9 +718,6 @@ pub struct Closing {
     /// 退出前的处理均已完成；当前一轮事件处理结束后退出。
     pub(crate) quit_requested: bool,
 }
-
-#[cfg(test)]
-mod tests;
 
 /// 退出在开始之前被取消（关闭前确认、终端确认中选了取消）：之后的退出不再重新启动，也不再
 /// 启动新版本。

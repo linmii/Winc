@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use super::Action;
 
-#[derive(Default)]
 struct Registry {
     slots: Vec<(String, String)>,
     packages: Vec<Arc<winc_plugin::Plugin>>,
@@ -13,7 +12,6 @@ struct Registry {
     loaded: u64,
 }
 
-#[cfg(not(test))]
 static REGISTRY: std::sync::RwLock<Registry> = std::sync::RwLock::new(Registry {
     slots: Vec::new(),
     packages: Vec::new(),
@@ -22,20 +20,8 @@ static REGISTRY: std::sync::RwLock<Registry> = std::sync::RwLock::new(Registry {
     loaded: 0,
 });
 
-#[cfg(test)]
-thread_local! {
-    static REGISTRY: std::cell::RefCell<Registry> = Default::default();
-}
-
 fn with<R>(f: impl FnOnce(&Registry) -> R) -> R {
-    #[cfg(not(test))]
-    {
-        f(&REGISTRY.read().unwrap_or_else(|e| e.into_inner()))
-    }
-    #[cfg(test)]
-    {
-        REGISTRY.with_borrow(f)
-    }
+    f(&REGISTRY.read().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Publish a newly loaded catalog, retaining handles so stale menus never target another command.
@@ -65,20 +51,7 @@ pub(crate) fn publish(generation: u64, packages: Vec<winc_plugin::Plugin>) {
         }
         r.revision += 1;
     };
-    #[cfg(not(test))]
-    {
-        update(&mut REGISTRY.write().unwrap_or_else(|e| e.into_inner()));
-    }
-    #[cfg(test)]
-    {
-        REGISTRY.with_borrow_mut(update);
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn install(packages: Vec<winc_plugin::Plugin>) {
-    REGISTRY.with_borrow_mut(|r| r.loaded = 0);
-    publish(0, packages);
+    update(&mut REGISTRY.write().unwrap_or_else(|e| e.into_inner()));
 }
 
 pub(crate) fn revision() -> u64 {

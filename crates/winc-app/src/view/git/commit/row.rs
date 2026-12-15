@@ -93,7 +93,7 @@ impl RowBox<'_> {
         if self.spill.is_some() || wide {
             let r = RADIUS_ROW;
             let wide = Rect::new(shade.x, shade.y, list.right() - shade.x, shade.h);
-            frame.rect_corners(wide, [r, 0.0, 0.0, r], color, list);
+            frame.rect_clipped(wide, [r, 0.0, 0.0, r], color, list);
         } else {
             frame.rect_clipped(shade, RADIUS_ROW, color, list);
         }
@@ -515,7 +515,7 @@ fn draw_file_row(
             solid = crate::view::workspace::panel::over(solid, color);
         }
         let edge = Rect::new(name_end - reach, y, reach, COMMIT_ROW);
-        frame.within(name_clip, |frame| fade(frame, edge, solid, false));
+        frame.within(name_clip, |frame| fade(app, frame, edge, solid, false));
     }
     if let Some(spill) = spill {
         // 显示全名的这一行覆盖列表右边的滚动条（见 `draw_commit_overflow`）：行底色右边到

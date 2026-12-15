@@ -2,6 +2,8 @@
 
 use super::*;
 
+use winc_config::plugin::ButtonLocation;
+
 use crate::app::scroll::set_scroll_line;
 
 /// 预览滚动测量中每帧滚动的距离（逻辑像素）。
@@ -10,6 +12,11 @@ use crate::app::scroll::set_scroll_line;
 const BENCH_PREVIEW_STEP: f32 = 60.0;
 
 impl App {
+    /// 当前窗口是否是独立的设置窗口。
+    pub(crate) fn is_settings_window(&self) -> bool {
+        self.window.settings_only
+    }
+
     /// 是否为光标所在位置最上层的窗口。
     ///
     /// 只在 macOS 上查询，见 [`under_cursor`](crate::macos::under_cursor)；其他系统只把鼠标移动
@@ -31,6 +38,9 @@ impl App {
     /// 处理光标离开窗口：清除悬停状态，并解除标签宽度的锁定。
     pub(crate) fn cursor_left(&mut self) {
         self.pointer.cursor_inside = false;
+        if self.settings.hover.take().is_some() {
+            self.request_redraw();
+        }
         self.dismiss_lsp_hover();
         self.overlays.tooltip.lsp_dismissed = false;
         if self.tabs.width_lock.take().is_some() || self.preview.markdown.drag.clear_hover() {
@@ -83,7 +93,7 @@ impl App {
     ///
     /// 全屏的窗口不直接隐藏，否则留下黑色的全屏空间：还有别的窗口时它随后被关掉，由系统退出
     /// 全屏；否则先退出全屏，完成后再隐藏（[`App::finish_hiding`]）。
-    pub(super) fn hide_window(&mut self) {
+    pub(in crate::app) fn hide_window(&mut self) {
         self.window.hidden = true;
         #[cfg(target_os = "macos")]
         if let Some(window) = (self.window.handle.as_ref()).filter(|w| w.fullscreen().is_some())
@@ -119,6 +129,9 @@ impl App {
     /// 打开 `targets` 里的文件（目录跳过：已经是本窗口的目录），`文件:行:列` 跳到该位置，再把
     /// 窗口切到前台。外部打开的文件放到当前窗格最右侧，已有标签复用并移到末尾。
     pub(crate) fn open_files(&mut self, targets: &[crate::cli::Target]) {
+        if self.window.hidden && !self.store.problems.is_empty() {
+            self.refresh_config_notice(true);
+        }
         for target in targets {
             if self.is_folder(&target.path) {
                 continue;
@@ -172,6 +185,9 @@ impl App {
     /// 窗口变得完全看不见或又看得见（`WindowEvent::Occluded`）。
     pub(super) fn set_occluded(&mut self, occluded: bool) {
         self.window.occluded = occluded;
+        if occluded {
+            self.frame.after_paint = None;
+        }
         let unseen = self.unseen();
         if let Some(renderer) = &mut self.frame.renderer {
             renderer.set_occluded(unseen);
@@ -261,14 +277,32 @@ impl App {
 
     /// 按系统窗口更新 [`WindowState::fullscreen`]；进入、退出全屏都会改变窗口大小，在窗口大小
     /// 改变时调用。
+    ///
+    /// Windows 上窗口从全屏变为非全屏时，进入全屏前取消过的最大化在这里恢复，与退出全屏的途径
+    /// 无关。进入全屏前取消最大化引起的大小改变不是这种变化，不恢复。
     pub(in crate::app) fn sync_fullscreen(&mut self) {
         let window = self.window.handle.as_ref();
-        self.window.fullscreen = window.is_some_and(|window| window.fullscreen().is_some());
+        let fullscreen = window.is_some_and(|window| window.fullscreen().is_some());
+        #[cfg(windows)]
+        if self.window.fullscreen
+            && !fullscreen
+            && std::mem::take(&mut self.window.fullscreen_was_maximized)
+            && let Some(window) = window
+        {
+            window.set_maximized(true);
+        }
+        self.window.fullscreen = fullscreen;
     }
 
     /// 让窗口进入全屏；macOS 上窗口独占一个桌面空间。
-    pub(crate) fn enter_fullscreen(&self) {
+    pub(crate) fn enter_fullscreen(&mut self) {
         if let Some(window) = &self.window.handle {
+            // winit#4756：最大化的无装饰窗口直接全屏时，客户区仍被限制在工作区。
+            #[cfg(windows)]
+            if window.is_maximized() {
+                self.window.fullscreen_was_maximized = true;
+                window.set_maximized(false);
+            }
             window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
         }
     }
@@ -312,7 +346,7 @@ impl App {
     ///
     /// macOS 上「窗口」菜单的「进入全屏幕」（`⌃⌘F`）先于键位表收到按键，由 `AppKit` 切换，
     /// 不经过这里；命令面板和自定义的快捷键经过这里。
-    pub(in crate::app) fn toggle_fullscreen(&self) {
+    pub(in crate::app) fn toggle_fullscreen(&mut self) {
         if self.is_fullscreen() {
             if let Some(window) = &self.window.handle {
                 window.set_fullscreen(None);
@@ -336,6 +370,7 @@ impl App {
         }
         // 关着时系统当它看不见；显示之前先画好一帧，不等 `Occluded(false)`。
         self.set_occluded(false);
+        self.ensure_open_terminal_tab();
         self.relayout();
         self.request_redraw();
         self.redraw();
@@ -365,6 +400,9 @@ impl App {
     ///
     /// 窗口尺寸、面板宽度、标签或预览状态变化后调用；面板跟着焦点关闭也在这一步完成。
     pub(crate) fn relayout(&mut self) {
+        if self.snippet.is_some() {
+            self.sync_snippet();
+        }
         self.sync_editor_terminal_focus();
         self.track_recent_tabs();
         self.note_terminal_tab_position();
@@ -394,7 +432,7 @@ impl App {
         if self.bars.find.replace_open && !self.can_replace() {
             self.bars.find.replace_open = false;
             if self.focus == Focus::Replace {
-                self.focus = Focus::Search;
+                self.set_focus(Focus::Search);
             }
         }
         let Some(renderer) = &self.frame.renderer else {
@@ -410,23 +448,9 @@ impl App {
         } else {
             ISLAND_MARGIN
         };
-        let rows = match (
-            self.bars.find.open && self.editor.active.is_some(),
-            self.bars.find.replace_open,
-        ) {
-            (false, _) => 0,
-            (true, false) => 1,
-            (true, true) => 2,
-        };
-        // ⌘P 面板高度随结果数变化：至少一行（显示「正在整理文件…」「没有匹配」），最多
-        // `PICKER_MAX_ROWS` 行，且不能延伸到状态栏。
-        let picker_rows = if self.overlays.picker.open {
-            let room =
-                (h - status_height - TOP_BAR_END - BAR_HEIGHT - 2.0 * PICKER_PAD - 16.0).max(0.0);
-            let most = ((room / PICKER_ROW).floor() as usize).clamp(1, PICKER_MAX_ROWS);
-            self.overlays.picker.hits.len().clamp(1, most)
-        } else {
-            0
+        let rows = match self.bars.find.open && self.editor.active.is_some() {
+            true => self.bars.find.row_heights(),
+            false => (0.0, 0.0),
         };
         let (panel, shown) = (self.panels.sidebar.width, self.sidebar_shown());
         self.layout = Layout::compute(
@@ -435,9 +459,9 @@ impl App {
             panel,
             shown,
             rows,
-            picker_rows,
             self.gutter_width(),
             status_height,
+            self.left_controls_end(),
         );
         // 缩略图的行高取整到物理像素，行与行之间不出现半个像素的接缝；至少两个物理像素，微缩
         // 字形才有笔画可见。
@@ -462,6 +486,28 @@ impl App {
         if let Some(top) = top.filter(|_| self.layout.search.h > 0.0) {
             self.layout.search.y += top;
         }
+        self.sync_plugin_selection();
+        self.sync_plugin_buttons();
+        if !self.showing_background_pane()
+            && !self
+                .visible_plugin_buttons(ButtonLocation::Toolbar)
+                .is_empty()
+        {
+            self.layout.reserve_plugin_toolbar();
+        }
+        // 快速打开面板至少显示一行，最多显示 `PICKER_MAX_ROWS` 行，且不能延伸到状态栏。
+        if self.overlays.picker.open {
+            let bar = self.layout.plugin_toolbar;
+            let top = if bar.y == TOP_BAR_END {
+                bar.bottom()
+            } else {
+                TOP_BAR_END
+            };
+            let room = (h - status_height - top - BAR_HEIGHT - 2.0 * PICKER_PAD - 16.0).max(0.0);
+            let most = ((room / PICKER_ROW).floor() as usize).clamp(1, PICKER_MAX_ROWS);
+            self.layout
+                .place_picker(self.overlays.picker.hits.len().clamp(1, most), top);
+        }
         self.place_editor_parts();
         // 依附于触发位置的浮层在终端、窗格都排好以后再放。
         self.place_places();
@@ -483,6 +529,8 @@ impl App {
         // 新建、重开的终端标签此时才有名字。
         self.sync_terminal_editor_titles();
         self.prepare_combined();
+        // 插件按钮已按当前标签排好，插件设置页「按钮与命令」一组随之更新。
+        self.refresh_plugin_shown();
     }
 
     /// 在编辑区里放置随当前标签变化的部分：标签栏右端的按钮、分栏预览、合并的两侧、缩略图。
@@ -491,6 +539,7 @@ impl App {
         self.place_preview_button();
         self.place_browser_button();
         self.place_run_button();
+        self.place_plugin_buttons();
         self.place_split();
         self.place_merge_panes();
         self.place_minimap();
@@ -891,13 +940,49 @@ impl App {
         drawn
     }
 
+    /// 立即同步绘制一帧，不等待下一轮事件循环，画法与平常的一帧相同（见 `App::prepare_frame`）。
+    pub(in crate::app) fn paint_now(&mut self) {
+        self.prepare_frame();
+        if let Some(mut renderer) = self.frame.renderer.take() {
+            self.declare_base(&mut renderer);
+            self.draw_scrolled(&mut renderer);
+            self.frame.renderer = Some(renderer);
+        }
+    }
+
+    /// 同步绘制是否要改为等合成器的帧回调：Wayland 上合成器还占着窗口的缓冲时，呈现会一直等到
+    /// 它释放，而所有窗口共用一个界面线程。收到帧回调后的重绘（`RedrawRequested`）不会遇到这种
+    /// 等待。
+    pub(in crate::app) fn waits_for_callback(&self) -> bool {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(window) = &self.window.handle {
+            return crate::wayland::is_wayland(window);
+        }
+        false
+    }
+
+    /// 先画一帧再执行 `then`：做 `then` 需要这一帧留下的布局和命中区域。
+    ///
+    /// 需要等帧回调时（见 [`App::waits_for_callback`]）改为请求重绘，`then` 在下一帧画好后
+    /// 执行。
+    pub(in crate::app) fn paint_then(&mut self, then: impl FnOnce(&mut App) + 'static) {
+        if self.waits_for_callback() {
+            self.frame.after_paint = Some(Box::new(then));
+            self.request_redraw();
+        } else {
+            self.paint_now();
+            then(self);
+        }
+    }
+
     /// 绘制一帧并提交。
     ///
     /// 窗口看不见时跳过绘制；当前标签还在后台读取时保留上一帧；绘制后重新判断悬停目标，
     /// 并安排下一帧。
     pub(super) fn redraw(&mut self) {
-        // 看不见时不画（`dirty` 留着），又看得见时再画。
+        // 看不见时不画（`dirty` 留着），又看得见时再画；不再保留过期的帧后回调。
         if self.unseen() {
+            self.frame.after_paint = None;
             return;
         }
         // 切换标签的路径很多，个别没经过 `activate_tab` 的也在绘制之前开始读（见
@@ -952,6 +1037,9 @@ impl App {
             (self.frame.frame_log).record(elapsed, refresh, size, reclaimed);
         }
         self.refresh_hover();
+        if let Some(then) = self.frame.after_paint.take() {
+            then(self);
+        }
         // 命中测试区域随本帧的布局更新；两帧之间的落指与抬手由 `on_touch` 另行同步。
         #[cfg(windows)]
         self.sync_window_input();
@@ -1118,17 +1206,25 @@ pub struct WindowState {
     pub(in crate::app) handle: Option<Arc<Window>>,
     /// 是否由应用绘制标题栏和窗口按钮（见 `lifecycle::title_bar`）。
     pub(crate) controls: bool,
+    /// 顶栏两端窗口按钮的排布：各按钮在哪一端、按什么顺序（见 `WindowControls`）。
+    ///
+    /// 建窗口时按桌面的设置确定（Linux 上见 `crate::gnome`），设置变化时更新。
+    pub(in crate::app) buttons: WindowControls,
     pub(crate) focused: bool,
     /// 窗口是否已关闭（隐藏）而应用仍在运行。
     ///
     /// macOS 上关闭窗口不退出应用，点击程序坞中的图标时重新显示窗口。
     pub(crate) hidden: bool,
+    /// 当前窗口是否仅用于承载独立「设置」界面。
+    pub(crate) settings_only: bool,
     /// 窗口正常显示（未最大化、全屏或最小化）时的大小和位置，关闭时记录。
     ///
     /// 最小化期间不更新；从最小化的窗口打开新窗口时按该位置错开（见 `App::cascade_from`）。
     pub(crate) frame: Option<winc_config::WindowFrame>,
     /// 下一次记录 `frame` 的时刻（见 `App::window_frame_tick`）；没有待记录的变化时为 `None`。
     pub(in crate::app) frame_due: Option<Instant>,
+    /// 最近一次已写入状态文件的（目录键，窗口位置与最大化状态），避免未变化时重复写盘。
+    pub(in crate::app) persisted_frame: Option<(Option<PathBuf>, winc_config::WindowFrame)>,
     /// 窗口是否完全不可见（被遮挡、最小化或位于其他桌面）；不可见时不绘制，窗口画面标记为可清除。
     pub(in crate::app) occluded: bool,
     /// 窗口是否因最小化而尺寸为 0：Windows 上最小化时如此，且不发出 `WindowEvent::Occluded`。
@@ -1141,7 +1237,7 @@ pub struct WindowState {
     #[cfg(target_os = "macos")]
     pub(in crate::app) published: Option<crate::app::selected::Picked>,
     /// 最近一次写入 PRIMARY 选区的选区（见 `App::share_primary_selection`）；尚未写入时为 `None`。
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(target_os = "linux")]
     pub(in crate::app) primary: Option<crate::app::selected::Picked>,
     /// 窗口是否仍处于启动时的遮蔽状态（见 `crate::windows::show_cloaked`）；第一帧提交后解除。
     #[cfg(windows)]
@@ -1149,6 +1245,9 @@ pub struct WindowState {
     /// 窗口是否全屏，窗口大小改变时更新（见 `App::sync_fullscreen`）。全屏时应用绘制的标题栏
     /// 不显示窗口按钮，也不能拖动窗口或改变窗口大小。
     pub(in crate::app) fullscreen: bool,
+    /// 为进入全屏临时还原了最大化窗口；退出全屏时取出并清零，以恢复最大化。
+    #[cfg(windows)]
+    pub(in crate::app) fullscreen_was_maximized: bool,
     /// 窗口是否置顶（见 `App::toggle_always_on_top`）。
     always_on_top: bool,
     /// 系统窗口四角的圆角半径（系统逻辑像素，不含界面缩放；顺序为左上、右上、右下、左下）。
@@ -1165,21 +1264,26 @@ impl Default for WindowState {
         Self {
             handle: None,
             controls: false,
+            buttons: WindowControls::default(),
             focused: true,
             hidden: false,
+            settings_only: false,
             frame: None,
             frame_due: None,
+            persisted_frame: None,
             occluded: false,
             minimized: false,
             #[cfg(target_os = "macos")]
             hide_after_fullscreen: false,
             #[cfg(target_os = "macos")]
             published: None,
-            #[cfg(any(target_os = "linux", test))]
+            #[cfg(target_os = "linux")]
             primary: None,
             #[cfg(windows)]
             cloaked: false,
             fullscreen: false,
+            #[cfg(windows)]
+            fullscreen_was_maximized: false,
             always_on_top: false,
             corner_radii: [0.0; 4],
             #[cfg(windows)]
@@ -1238,5 +1342,25 @@ fn place_split_rows(l: &mut Layout, preview_top: bool, first: f32) {
     };
     for rect in [&mut l.editor, &mut l.gutter, &mut l.text] {
         rect.h = height;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn after_paint_is_cleared_on_blur_and_occlusion() {
+        let mut app = App::for_test(
+            winc_editor::Editor::default(),
+            winc_config::Config::default(),
+        );
+        app.frame.after_paint = Some(Box::new(|_| {}));
+        app.focus_changed(false);
+        assert!(app.frame.after_paint.is_none());
+
+        app.frame.after_paint = Some(Box::new(|_| {}));
+        app.set_occluded(true);
+        assert!(app.frame.after_paint.is_none());
     }
 }
