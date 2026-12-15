@@ -326,6 +326,22 @@ fn prepare(
     ))
 }
 
+/// Identify installed Rhai packages in the directory shared with native Winc plugins.
+/// Native JSONC manifests use `winc` instead of a top-level `api_version`.
+pub fn is_rhai_package(path: &Path) -> bool {
+    if path.file_name().is_none_or(|name| {
+        let name = name.to_string_lossy();
+        name.starts_with('.') || name.starts_with("~winc-plugin-")
+    }) || reject_link(path).is_err()
+    {
+        return false;
+    }
+    local_file(path, "plugin.json", MAX_MANIFEST)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|value| value.get("api_version").is_some() && value.get("winc").is_none())
+}
+
 /// Read all installed packages without executing their scripts.
 pub fn load(root: &Path) -> Catalog {
     let mut catalog = Catalog::default();
@@ -341,7 +357,7 @@ pub fn load(root: &Path) -> Catalog {
     for entry in entries {
         match entry {
             Ok(entry) => {
-                if entry.file_name().to_string_lossy().starts_with('.') {
+                if !is_rhai_package(&entry.path()) {
                     continue;
                 }
                 if paths.len() >= MAX_PLUGINS {
@@ -449,7 +465,13 @@ pub fn install(root: &Path, source: &Path) -> Result<String, Error> {
     };
     fs::create_dir_all(root)?;
     reject_link(root)?;
-    if fs::read_dir(root)?.count() >= MAX_PLUGINS {
+    if fs::read_dir(root)?
+        .filter_map(Result::ok)
+        .filter(|entry| is_rhai_package(&entry.path()))
+        .take(MAX_PLUGINS)
+        .count()
+        >= MAX_PLUGINS
+    {
         return Err(Error("At most 64 plugins may be installed".into()));
     }
     let id = &plugin.manifest.id;

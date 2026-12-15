@@ -667,6 +667,28 @@ impl App {
         }
     }
 
+    /// 分支列表中第 `index` 个分支的行是否提供拉取按钮：有传入的提交，且菜单中的「拉取」可用
+    /// （见 [`branch_ops`]）。
+    pub(crate) fn listed_branch_pullable(&self, index: usize) -> bool {
+        self.git.branches.get(index).is_some_and(|branch| {
+            !branch.remote
+                && branch.behind > 0
+                && branch.upstream.is_some()
+                && !self.git.remotes.is_empty()
+                && self.git.branch.running.is_none()
+                && !self.git.held_branches().contains(&local_name(branch))
+        })
+    }
+
+    /// 点击分支列表中第 `index` 个分支行上的拉取按钮。
+    pub(in crate::app) fn pull_listed_branch(&mut self, index: usize) {
+        if self.listed_branch_pullable(index)
+            && let Some(branch) = self.git.branches.get(index).cloned()
+        {
+            self.run_branch_op(BranchOp::Pull, branch);
+        }
+    }
+
     /// 拉取本地分支 `branch`：当前分支与提交视图「⋯」里的「拉取」相同，其他分支快进到上游
     /// （见 `Git::fast_forward`），不能快进时说明原因。
     fn pull_branch(&mut self, branch: Branch) {
@@ -963,12 +985,14 @@ impl App {
     }
 
     /// 新建分支 `name`（从 `from` 开始，可以是分支或提交，`None` 是当前分支），`checkout` 为真时
-    /// 切过去。
+    /// 切过去；`track` 为 `Some(true)` 时显式跟踪起点，`Some(false)` 时不设置上游，`None` 时沿用
+    /// Git 默认行为。
     pub(in crate::app) fn git_new_branch(
         &mut self,
         name: String,
         from: Option<String>,
         checkout: bool,
+        track: Option<bool>,
     ) {
         if name.is_empty() {
             return;
@@ -976,12 +1000,21 @@ impl App {
         self.git_operate(
             t!("git-op-new-branch", name = name.as_str()),
             move |git, root| {
-                // `--create` 把下一个参数当作它的值，`--end-of-options` 要放在名字之后。
+                // `--create` 把下一个参数当作它的值，`--end-of-options` 要放在名字与选项之后。
                 let mut args = if checkout {
-                    vec!["switch", "--create", name.as_str(), "--end-of-options"]
+                    vec!["switch", "--create", name.as_str()]
                 } else {
-                    vec!["branch", "--end-of-options", name.as_str()]
+                    vec!["branch"]
                 };
+                match track {
+                    Some(true) => args.push("--track"),
+                    Some(false) => args.push("--no-track"),
+                    None => {}
+                }
+                args.push("--end-of-options");
+                if !checkout {
+                    args.push(name.as_str());
+                }
                 if let Some(from) = from.as_deref() {
                     args.push(from);
                 }

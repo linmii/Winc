@@ -5,6 +5,7 @@ git-unavailable-not-found = The configured Git program “{ $program }” was no
 git-unavailable-no-developer-tools = Command Line Developer Tools aren’t installed
 git-version-too-old = Git { $version } is too old; some operations need { $minimum } or later
 git-status-unreadable = Couldn’t read the output of git status
+git-remote-head-missing = The repository did not report a default branch
 git-status-truncated = Too many changed files in the repository; only the first { $count } are shown
 git-push-no-remote = This repository has no remote configured
 git-branch-no-upstream = “{ $name }” has no upstream branch
@@ -99,6 +100,7 @@ git-op-fetch = fetching
 git-op-pull = pulling
 git-op-push = pushing
 git-op-pull-branch = pulling “{ $name }”
+git-branch-pull-tip = Pull “{ $name }”
 git-op-push-branch = pushing “{ $name }”
 git-op-sync = syncing
 git-op-stash = stashing changes
@@ -300,6 +302,11 @@ git-log-details-branches-loading = Looking…
 git-log-details-branches-none = Not on any branch
 git-log-details-branches-more = and { $count } more
 git-log-details-loading-files = Loading changed files…
+git-log-refs-title = Refs ({ $count })
+git-log-refs-local = Local Branches
+git-log-refs-remote = Remote Branches
+git-log-refs-tags = Tags
+git-log-refs-hint = Double-click to check out · Right-click for more
 git-log-show-details = Show Commit Details
 git-log-hide-details = Hide Commit Details
 git-compare-title = Compare Two Versions
@@ -340,11 +347,12 @@ git-log-hint-open-diff = Open Diff
 git-log-hint-return = Back
 git-log-hint-file-list = File List
 git-log-hint-exit-compare = Exit Compare
+git-log-hint-exit-multi = Exit Multi-Select
 git-log-hint-click = Click
 git-log-hint-view-commit = View Single Commit
 git-log-hint-double-click = Double-Click
 git-log-hint-cmd-click = { $key }-Click
-git-log-hint-compare = Compare
+git-log-hint-multi-select = Select Multiple
 git-log-hint-go-back = Back
 
 ## Commit times
@@ -393,6 +401,7 @@ git-commit-unresolved-conflicts = { $count ->
    *[other] { $count } files still have unresolved conflicts. Resolve them first
 }
 git-commit-nothing-checked = Select the files to commit first
+git-commit-nothing-staged = Stage the files to commit first
 git-commit-done = Committed { $oid }: { $subject }
 git-commit-failed = Couldn’t commit: { $error }
 git-commit-done-in = Committed { $oid } in “{ $name }”
@@ -482,10 +491,24 @@ git-pull-form-rebase = Rebase
 git-pull-form-rebase-hint = Put local commits after the pulled ones
 git-pull-form-pulling = Pulling…
 git-pull-form-branch-missing = This remote branch isn’t here yet; fetch first
+git-commit-stage-all-confirm = Stage all changes and commit?
+git-commit-stage-all-detail = { $count ->
+    [one] Nothing is staged. 1 file will be staged and committed.
+   *[other] Nothing is staged. { $count } files will be staged and committed.
+}
+git-commit-stage-all-detail-untracked = { $count ->
+    [one] Nothing is staged. 1 untracked file will be staged and committed.
+   *[other] Nothing is staged. { $count } files ({ $untracked } untracked) will be staged and committed.
+}
+git-commit-stage-all-button = Stage and Commit
 git-commit-push-confirm = Commit and push?
 git-commit-push-confirm-scope = { $count ->
     [one] 1 file will be committed to “{ $branch }” and pushed to upstream.
    *[other] { $count } files will be committed to “{ $branch }” and pushed to upstream.
+}
+git-commit-push-confirm-all = { $count ->
+    [one] Nothing is staged. 1 file will be staged, committed to “{ $branch }” and pushed to upstream.
+   *[other] Nothing is staged. All { $count } files will be staged, committed to “{ $branch }” and pushed to upstream.
 }
 git-commit-push-confirm-detail = The commit will be pushed to the upstream branch.
 git-commit-push-confirm-button = Commit and Push
@@ -493,6 +516,10 @@ git-commit-sync-confirm = Commit and sync?
 git-commit-sync-confirm-scope = { $count ->
     [one] 1 file will be committed to “{ $branch }”, then synced with the upstream: pull, then push.
    *[other] { $count } files will be committed to “{ $branch }”, then synced with the upstream: pull, then push.
+}
+git-commit-sync-confirm-all = { $count ->
+    [one] Nothing is staged. 1 file will be staged and committed to “{ $branch }”, then synced with the upstream: pull, then push.
+   *[other] Nothing is staged. All { $count } files will be staged and committed to “{ $branch }”, then synced with the upstream: pull, then push.
 }
 git-commit-sync-confirm-detail = After committing, sync with the upstream: pull, then push.
 git-commit-sync-confirm-button = Commit and Sync
@@ -745,6 +772,7 @@ git-op-new-worktree = creating worktree “{ $name }”
 
 git-op-checkout-commit = checking out { $commit }
 git-op-cherry-pick = cherry-picking { $commit }
+git-op-cherry-pick-commits = cherry-picking { $count } commits
 git-op-revert = reverting { $commit }
 git-op-reset = resetting “{ $branch }” to { $commit }
 git-op-reset-hard = hard resetting “{ $branch }” to { $commit }
@@ -753,6 +781,7 @@ git-op-stash-drop-all = dropping stashes
 git-log-copied-oid = Copied commit hash { $commit }
 git-log-copied-short-oid = Copied short commit hash { $commit }
 git-log-copied-message = Copied commit message
+git-log-copied-ref = Copied “{ $name }”
 git-log-detach-confirm = Check out commit { $commit }?
 git-tag-checkout-confirm = Check out tag “{ $name }”?
 git-branch-picker-tags = Tags

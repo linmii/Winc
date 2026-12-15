@@ -173,6 +173,8 @@ pub(crate) struct TermTab {
     pub ended: Option<TabEnd>,
     /// 从菜单选的 shell 的启动命令；`None` 是默认 shell。
     pub shell: Option<String>,
+    /// 是否向其中输入过内容。
+    pub typed: bool,
     /// 保存最近输出的文件名（见 `App::terminal_outputs_dir`）；不保存时为 `None`。
     pub output: Option<String>,
     /// 启动此终端时连接的 SSH 主机；本机、WSL 和任务终端为 `None`。
@@ -334,6 +336,7 @@ impl TermTab {
             process: String::new(),
             ended: None,
             shell: None,
+            typed: false,
             output: None,
             remote_target: None,
             run: None,
@@ -583,6 +586,11 @@ impl TermTab {
         if let Some(block) = self.blocks.last().filter(|b| b.running()) {
             let text = block.text.trim();
             return Some(if text.is_empty() { &self.process } else { text });
+        }
+        if self.remote_target.is_some() {
+            // 远端 SSH 会话的本机前台进程总是 `ssh`，停在远端提示符时不视为有程序运行；
+            // 仅在 shell 集成上报了运行中的命令块或任务终端时才需要确认。
+            return None;
         }
         let process = self.process.trim_start_matches('-');
         (!process.is_empty() && !SHELLS.contains(&process)).then_some(process)
@@ -894,12 +902,6 @@ impl TermTab {
     /// 显示行比网格还少时（刚开的终端折了一段）从第一行画起。
     pub fn view_top(&self) -> u64 {
         self.layout().top(self)
-    }
-
-    /// 网格上的各行，从上到下；下面没有内容的行不在里面。
-    #[cfg(test)]
-    pub fn view(&self) -> Vec<ViewRow> {
-        self.rows_from(self.view_top(), self.grid_rows() as u64)
     }
 
     /// 从第 `first` 个显示行起的 `count` 行；下面没有内容的行不在里面。

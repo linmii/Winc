@@ -23,6 +23,10 @@ impl App {
     /// 处理鼠标移动到窗口坐标 (`x`, `y`)（逻辑像素）：更新悬停、指针样式和进行中的拖动。
     pub(in crate::app) fn on_mouse_move(&mut self, x: f32, y: f32) {
         let moved = self.pointer.mouse != (x, y);
+        if self.drag_color_picker(x, y) {
+            self.pointer.mouse = (x, y);
+            return;
+        }
         self.follow_pointer(x, y);
         if moved {
             self.restart_blame_hover();
@@ -54,6 +58,26 @@ impl App {
                 self.request_redraw();
             }
         }
+        // 完整引用弹窗的悬停行与复制按钮随指针变化重绘；指针位于弹窗内时不穿透到下方列表行。
+        if let Some(popover) = &self.git.log.refs_popover {
+            let hit_at = |px, py| {
+                popover
+                    .hits
+                    .iter()
+                    .find(|(r, _)| r.contains(px, py))
+                    .map(|(_, t)| *t)
+            };
+            let changed = hit_at(old_x, old_y) != hit_at(x, y);
+            let inside = popover.rect.contains(x, y);
+            if changed {
+                self.request_redraw();
+            }
+            if inside {
+                self.pointer.mouse = (x, y);
+                self.update_cursor_icon();
+                return;
+            }
+        }
         self.pointer.mouse = (x, y);
         self.update_scrollbar_hover(x, y);
         self.track_pdf_tools(x, y);
@@ -77,6 +101,17 @@ impl App {
             return;
         }
         // 对话框和设置浮层覆盖整个窗口：下方的按钮和文件树不响应悬停，只判断浮层内的各部分。
+        if self.overlays.plugin_input.is_some() {
+            self.hover_plugin_input(x, y);
+            if self.pointer.drag == Drag::Field
+                && let Some(field) = self.focused_field()
+            {
+                let pos = field.view.position_at_point(x, y);
+                field.set_caret(pos, true);
+                self.request_redraw();
+            }
+            return;
+        }
         if self.overlays.form_dialog.is_some() {
             if self.picker_chooses_form_base() {
                 if let Drag::Scrollbar { bar, grab } = self.pointer.drag {
@@ -112,25 +147,12 @@ impl App {
                 }
                 _ => None,
             };
-            let part = hover
-                .is_none()
-                .then(|| self.settings_part_at(x, y))
-                .flatten();
-            if part != self.settings.hover {
-                self.settings.hover = part;
-                self.request_redraw();
+            if let Some(hover) = hover {
+                self.set_settings_pointer(None, hover);
+                self.update_cursor_icon();
+            } else {
+                self.update_settings_pointer(x, y);
             }
-            let hover = hover.unwrap_or_else(|| {
-                if part.is_none()
-                    && let Some((bar, _)) = self.settings_scrollbar_at(x, y)
-                {
-                    return Hover::Scrollbar(bar);
-                }
-                Hover::None
-            });
-            self.set_hover(hover);
-
-            self.update_cursor_icon();
 
             if self.pointer.drag == Drag::Field
                 && let Some(field) = self.focused_field()
@@ -200,18 +222,19 @@ impl App {
                 // 宽度拖到最小宽度的一半以下时收起侧栏，拖回该阈值以上时重新打开。
                 // 收起时宽度恢复为拖动前的值，之后用 `⌘B` 打开时仍为拖动前的宽度。
                 let width = start_width + x - start_x;
-                if width < MIN_PANEL_WIDTH / 2.0 {
+                let min = self.min_panel_width();
+                if width < min / 2.0 {
                     if self.panels.sidebar.visible {
                         self.panels.sidebar.width = start_width;
                         self.set_sidebar(false);
                         if self.focus_in_sidebar() {
-                            self.focus = Focus::Editor;
+                            self.set_focus(Focus::Editor);
                         }
                     }
                     return;
                 }
-                let max = (self.layout.window.w - 320.0).max(MIN_PANEL_WIDTH);
-                self.panels.sidebar.width = width.clamp(MIN_PANEL_WIDTH, max);
+                let max = (self.layout.window.w - 320.0).max(min);
+                self.panels.sidebar.width = width.clamp(min, max);
                 if self.panels.sidebar.visible {
                     self.relayout();
                     self.request_redraw();
@@ -220,6 +243,11 @@ impl App {
                 }
             }
             Drag::OutlineDivider { start, size } => self.drag_outline_divider(start, size, y),
+            Drag::CommitDrawerDivider {
+                drawer,
+                start,
+                size,
+            } => self.drag_commit_drawer(drawer, start, size, y),
             Drag::AuxTab { tab, from, moving } => {
                 // 拖出一小段距离后才算拖动，点击标签不受影响。
                 let far = (x - from.0).abs().max((y - from.1).abs()) > 4.0;
@@ -284,6 +312,9 @@ impl App {
             Drag::PaneDivider { index } => self.drag_pane_divider(index, (x, y)),
             Drag::TerminalSplit { index } => self.drag_terminal_split(index, (x, y)),
             Drag::TerminalGroupSplit { index } => self.drag_terminal_group_split(index, (x, y)),
+            Drag::TerminalListEdge { group, start, size } => {
+                self.drag_terminal_list_edge(group, (start, size), x);
+            }
             Drag::SplitDivider { start, first } => {
                 // 比例按分栏前编辑区的总宽度（上下分栏为总高度）计算，排版时再限制在两边的最小
                 // 尺寸之间。
@@ -304,6 +335,10 @@ impl App {
                 start_x,
                 start_width,
             } => self.drag_log_author_edge(x, (start_x, start_width)),
+            Drag::LogRefsColumn {
+                start_x,
+                start_width,
+            } => self.drag_log_refs_edge(x, (start_x, start_width)),
             Drag::LogDivider {
                 start_x,
                 start_width,
@@ -573,6 +608,30 @@ impl App {
     }
 
     /// 拖动结果列表 `bar`（选择面板或「在文件中查找」）的滑块，选中项不变。
+    /// 更新指针下方的设置控件，以及其悬停提示和光标形状。
+    pub(in crate::app) fn update_settings_pointer(&mut self, x: f32, y: f32) {
+        if self.overlays.has_dialog() || self.modal_open() {
+            return;
+        }
+        let part = self.settings_part_at(x, y);
+        let hover = match part {
+            None => self
+                .settings_scrollbar_at(x, y)
+                .map_or(Hover::None, |(bar, _)| Hover::Scrollbar(bar)),
+            _ => Hover::None,
+        };
+        self.set_settings_pointer(part, hover);
+        self.set_settings_cursor(part);
+    }
+
+    fn set_settings_pointer(&mut self, part: Option<SettingsPart>, hover: Hover) {
+        if part != self.settings.hover {
+            self.settings.hover = part;
+            self.request_redraw();
+        }
+        self.set_hover(hover);
+    }
+
     fn drag_list_scrollbar(&mut self, bar: Scrollbar, y: f32, grab: f32) {
         let Some((list, _, content)) = self.list_extent(bar) else {
             return;

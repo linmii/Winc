@@ -192,7 +192,13 @@ impl App {
                     self.request_close(request);
                 }
             }
-            None => self.open_folder_now(&target),
+            // 没有打开目录时启动、尚未输入过内容的终端由该目录的终端替换，用过的保留。
+            None => {
+                if self.terminals_untouched() {
+                    self.close_all_terminal_tabs();
+                }
+                self.open_folder_now(&target);
+            }
         }
     }
 
@@ -223,6 +229,7 @@ impl App {
             None => self.editor.open_folder(path),
         };
         if let Err(e) = opened {
+            self.prune_config_problems();
             let name = winc_editor::display_name(path);
             self.notify(
                 NoticeKind::Error,
@@ -250,11 +257,12 @@ impl App {
             self.update_state(move |state| state.rename_folder(&real, &root));
         }
         self.folder_opened();
-        self.focus = match self.panels.sidebar.view {
+        let focus = match self.panels.sidebar.view {
             SidebarView::Files => Focus::Tree,
             SidebarView::Search => Focus::GlobalQuery,
             SidebarView::Commit => self.commit_view_focus(),
         };
+        self.set_focus(focus);
 
         let Some(root) = self.editor.root().map(Path::to_path_buf) else {
             return;
@@ -279,6 +287,11 @@ impl App {
             None => {}
         }
         self.watch_extra_folders();
+        // 目录打开时已查过仓库（`folder_opened`），那时附加的目录还没有恢复，其中的仓库补查一遍。
+        if !self.extra_folders().is_empty() {
+            self.git_discover();
+            self.git_scan_repositories();
+        }
         // 备份和各标签的文件在后台读：要等备份锁，目录可能在很慢的磁盘上。
         self.disk.restoring = Some(root.clone());
         let backups = self.backup.root.clone();
@@ -337,19 +350,23 @@ impl App {
         {
             self.set_sidebar(false);
             if self.focus_in_sidebar() {
-                self.focus = Focus::Editor;
+                self.set_focus(Focus::Editor);
             }
         }
         // 当前标签在后台读取：上次的当前标签可能是很大的文件或在很慢的磁盘上。
         self.load_active_in_background();
         if self.editor.active.is_some() {
-            self.focus = Focus::Editor;
+            self.set_focus(Focus::Editor);
             self.note_recent_file();
         }
         self.switch_terminal(session.as_ref().and_then(|s| s.terminal.as_ref()));
         // 恢复的面板直接到位，没有打开动画。
         self.terminal.primary.motion = None;
         self.terminal.other.motion = None;
+        self.panels.outline.restore(
+            session.as_ref().is_some_and(|s| s.outline_open),
+            session.as_ref().map_or(0.0, |s| s.outline_height),
+        );
         self.restore_aux_session(session.as_ref().and_then(|s| s.aux.as_ref()));
         let run = session
             .as_ref()
@@ -370,6 +387,7 @@ impl App {
     /// 侧栏停在原来的视图上（在「搜索」里换目录还在「搜索」，查的内容不变、在新目录里重新搜），
     /// 不跳回文件树；新目录不是 Git 仓库时「提交」视图没有了，由 `git_folder_changed` 回到文件树。
     pub(super) fn folder_opened(&mut self) {
+        self.prune_config_problems();
         self.reset_folder_views();
         self.watch_folder();
         self.set_sidebar(true);
@@ -397,13 +415,14 @@ impl App {
             });
         }
         self.editor.workspace = None;
+        self.prune_config_problems();
         self.disk.restoring = None;
         // 标签都关了，没有要备份的：放开这个目录的备份锁（见 `release_folder_lock`）。
         self.release_folder_lock();
         self.reset_folder_views();
         self.watch_folder();
         self.set_sidebar(false);
-        self.focus = Focus::Editor;
+        self.set_focus(Focus::Editor);
         self.set_window_title(crate::layout::PRODUCT_NAME);
         self.relayout();
         self.request_redraw();
@@ -442,10 +461,17 @@ impl App {
         self.panels.tree.scroll_x = 0.0;
         self.history.closed.clear();
         self.jumps.navigation.clear();
+        // 旧目录的标签都已关闭时立即解除本窗口对旧目录语言服务器的占用，不再等到空闲超时。
+        if self.editor.documents.is_empty() {
+            self.leave_lsp();
+        }
     }
 
-    /// 把当前项目（见 [`App::session_key`]）移到最近列表的最前面并立即写入状态文件，避免进程
-    /// 异常中止后丢失。
+    /// 把当前项目（见 [`App::session_key`]）记为上次的目录，移到最近列表的最前面，并立即写入
+    /// 状态文件，避免进程异常中止后丢失。
+    ///
+    /// 设置中停用了记录最近打开的目录（`editor.recordRecentFolders`）时不动最近列表，上次的
+    /// 目录和现场仍然记下，启动时仍能恢复。
     pub(crate) fn remember_workspace(&mut self) {
         let Some(root) = self.session_key() else {
             return;
@@ -454,8 +480,11 @@ impl App {
         // 退出时会再记录一次；此处先设置 `last`，使进程异常中止后下次启动仍能回到该目录，
         // 并找回未保存的内容。还没有现场的目录先记一个空现场：`last` 只认有现场的目录。
         let time = super::recent::recent_time();
+        let recent = self.config.record_recent_folders != Some(false);
         self.update_state(move |state| {
-            state.remember_recent_folder(&root, time);
+            if recent {
+                state.remember_recent_folder(&root, time);
+            }
             if state.session_for(&root).is_none() {
                 state.set_session(Session {
                     folder: root.clone(),
@@ -512,7 +541,7 @@ impl App {
 
     /// 退出前调用：记录当前目录的现场，以及下次启动时要打开的目录。
     ///
-    /// 没有打开目录（例如 macOS 上先关闭了窗口），或设置中关掉了「恢复上次的窗口」时，
+    /// 没有打开目录（例如 macOS 上先关闭了窗口），或设置中关掉了「恢复上次的会话」时，
     /// 下次启动显示开始页；只是 `last` 指向的目录正开在另一个窗口里时不清，那是它记下的。
     /// 目录的现场仍然记下，以后打开它时恢复标签和未保存的内容。
     pub(in crate::app) fn save_session(&mut self) {
@@ -629,9 +658,15 @@ impl App {
             project = session.project.clone();
         }
         let sidebar_hidden = !self.panels.sidebar.visible;
+        let outline_open = self.panels.outline.open;
+        let outline_height = self.panels.outline.height;
         let locked = (self.editor.documents.iter()).filter(|doc| doc.is_locked());
         let readonly = locked.filter_map(|doc| doc.path.clone()).collect();
         let readonly_all = self.editor.all_locked();
+        let pinned = (self.editor.documents.iter())
+            .filter(|doc| doc.is_pinned())
+            .filter_map(|doc| doc.path.clone())
+            .collect();
         let bookmarks = self
             .editor
             .all_bookmarks()
@@ -671,10 +706,13 @@ impl App {
                 name,
                 project,
                 readonly,
+                pinned,
                 languages,
                 encodings,
                 readonly_all,
                 sidebar_hidden,
+                outline_open,
+                outline_height,
                 window,
                 panes,
                 repositories,
@@ -701,16 +739,51 @@ impl App {
     /// 内存中的状态立即修改；文件由后台重新读出、在其上做同一个修改再写回（见
     /// [`State::update`]），不会盖掉别的 winc 进程刚写入的内容，写完后内存中的状态换成文件里
     /// 的（[`App::state_stored`]）。测试和测量时没有状态文件，只改内存；没有事件循环时当场写。
-    pub(in crate::app) fn update_state(
+    pub(crate) fn update_state(
         &mut self,
         change: impl FnOnce(&mut State) + Clone + Send + 'static,
+    ) {
+        self.store_state(change, Vec::new());
+    }
+
+    pub(in crate::app) fn update_lsp_state(
+        &mut self,
+        roots: Vec<PathBuf>,
+        change: impl FnOnce(&mut State) + Clone + Send + 'static,
+    ) {
+        self.store_state(change, roots);
+    }
+
+    fn store_state(
+        &mut self,
+        change: impl FnOnce(&mut State) + Clone + Send + 'static,
+        roots: Vec<PathBuf>,
     ) {
         let Some(path) = self.store.state_path.clone() else {
             change(&mut self.state);
             return;
         };
+        // 恢复损坏的状态文件时，不写回当前窗口持有的旧许可。
+        let policy = &self.link.shared.lsp_policy;
+        policy.recover_into(&mut self.state.lsp);
+        let ticket = policy.ticket();
+        let failed = (!roots.is_empty()).then(|| policy.failed_writes.clone());
+        let persisted = move |result: &std::io::Result<()>| {
+            if result.is_err()
+                && let Some(failed) = &failed
+            {
+                failed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend(roots);
+            }
+            result.is_ok().then_some(ticket)
+        };
         let Some(proxy) = self.link.proxy.clone() else {
             let (state, result) = State::update(&path, &self.state, change);
+            if let Some(ticket) = persisted(&result) {
+                self.observe_lsp_state(ticket, &state.lsp);
+            }
             let changed = system_recents_changed(&self.state, &state);
             self.state = state;
             report_state_error(&result);
@@ -728,7 +801,8 @@ impl App {
         let request = self.store.state_requests;
         winc_config::state_writer::update(path, current, change, move |state, result| {
             report_state_error(result);
-            let stored = UserEvent::StateStored(request, Box::new(state.clone()));
+            let stored =
+                UserEvent::StateStored(request, Box::new(state.clone()), persisted(result));
             let _ = proxy.send_event(stored);
         });
     }
@@ -738,8 +812,10 @@ impl App {
         let Some(path) = self.store.state_path.clone() else {
             return;
         };
+        let ticket = self.link.shared.lsp_policy.ticket();
         let Some(proxy) = self.link.proxy.clone() else {
             if let Ok(Some(state)) = State::read(&path) {
+                self.observe_lsp_state(ticket, &state.lsp);
                 self.state = state;
             }
             return;
@@ -747,14 +823,27 @@ impl App {
         self.store.state_requests += 1;
         let request = self.store.state_requests;
         winc_config::state_writer::reload(path, move |state| {
-            let _ = proxy.send_event(UserEvent::StateStored(request, Box::new(state)));
+            let _ = proxy.send_event(UserEvent::StateStored(
+                request,
+                Box::new(state),
+                Some(ticket),
+            ));
         });
     }
 
     /// 后台读写完了状态文件：内存中的状态换成文件里的，其中有其他 winc 进程写入的内容。
     ///
     /// 之后又提交过读写时不换：文件里还没有那些修改，等最后一次的结果。
-    pub(in crate::app) fn state_stored(&mut self, request: u64, state: State) {
+    pub(in crate::app) fn state_stored(
+        &mut self,
+        request: u64,
+        state: State,
+        lsp_ticket: Option<u64>,
+    ) {
+        // 共享许可用自己的顺序；窗口之后的普通状态写入失败时也须采用这次成功回读。
+        if let Some(ticket) = lsp_ticket {
+            self.observe_lsp_state(ticket, &state.lsp);
+        }
         if request != self.store.state_requests {
             return;
         }
@@ -763,7 +852,11 @@ impl App {
             .is_some_and(|path| state.recent_alias(path) != self.state.recent_alias(path));
         let recent_changed = alias_changed || state.recent_display_changed(&self.state);
         let system_changed = system_recents_changed(&self.state, &state);
+        let plugins_changed = self.plugins_enabled() && self.state.plugin_approvals_changed(&state);
         self.state = state;
+        if plugins_changed {
+            self.refresh_plugins();
+        }
         if system_changed {
             self.sync_system_recents();
         }
@@ -883,6 +976,7 @@ impl App {
                     Module::Terminal => Setting::TerminalModule,
                     Module::Remote => Setting::RemoteModule,
                     Module::Lsp => Setting::LspModule,
+                    Module::Plugins => Setting::PluginsModule,
                 });
             }
             StartAction::Recent(index) => {

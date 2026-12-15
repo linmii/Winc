@@ -47,6 +47,8 @@ pub enum GitAnchor {
 pub enum PickerPart {
     /// 第几行行尾的「⋯」。
     More(usize),
+    /// 第几行分支的拉取按钮。
+    PullRow(usize),
     /// 搜索框下面的「拉取」；按住 ⌥ 时是拉取并变基。
     Pull,
     /// 搜索框下面的「推送」。
@@ -710,6 +712,12 @@ impl App {
     pub(in crate::app) fn press_picker_part(&mut self, part: PickerPart) {
         match part {
             PickerPart::More(row) => self.press_picker_more(row),
+            PickerPart::PullRow(row) => {
+                if let Some(index) = self.picker_branch_at(row) {
+                    self.close_picker();
+                    self.pull_listed_branch(index);
+                }
+            }
             PickerPart::Pull | PickerPart::Push | PickerPart::Fetch => {
                 if !self.picker_action_enabled(part) {
                     return;
@@ -735,15 +743,18 @@ impl App {
         self.request_redraw();
     }
 
+    /// 返回分支选择器第 `row` 行的分支在分支列表中的下标；该行不是分支时为 `None`。
+    pub(crate) fn picker_branch_at(&self, row: usize) -> Option<usize> {
+        match self.overlays.picker.branch_rows.as_ref()?.get(row)? {
+            BranchRow::Branch { index, .. } => Some(*index),
+            _ => None,
+        }
+    }
+
     /// 点击第 `row` 行行尾的「⋯」。
     fn press_picker_more(&mut self, row: usize) {
         self.overlays.picker.selected = row;
-        let branch =
-            (self.overlays.picker.branch_rows.as_ref()).and_then(|rows| match rows.get(row) {
-                Some(BranchRow::Branch { index, .. }) => Some(*index),
-                _ => None,
-            });
-        if let Some(index) = branch {
+        if let Some(index) = self.picker_branch_at(row) {
             self.open_branch_row_menu(MenuTarget::BranchOps(index));
             return;
         }
@@ -887,6 +898,7 @@ impl App {
         self.overlays.picker.folders = false;
         self.overlays.picker.recent_files = false;
         self.overlays.picker.languages = false;
+        self.overlays.picker.snippets = false;
         self.overlays.picker.python = None;
         self.overlays.picker.notices = false;
         self.overlays.picker.vim_list = None;
@@ -903,7 +915,7 @@ impl App {
         self.overlays.picker.doc = self.editor.active().map(|d| d.id);
         self.overlays.picker.input.set_text("");
         self.overlays.picker.branch_rows = Some(Vec::new());
-        self.focus = Focus::Picker;
+        self.set_focus(Focus::Picker);
         self.picker_refresh();
         self.relayout();
         if anchor == GitAnchor::FormBase {
@@ -917,11 +929,24 @@ impl App {
     ///
     /// 没有查询（只有空白字符同样视为没有）时：日志的分支筛选选中已应用的筛选；其余情况在没有
     /// 单列最近使用时选中当前分支，选中的行记为自动选中（`Picker::default`）。其他情况选中第一个
-    /// 分支，没有分支时选中第一个能选中的行。
+    /// 分支，没有分支时选中第一个能选中的行。为分支比较选另一方时不自动选中当前分支。
     pub(in crate::app) fn branch_picker_refresh(&mut self) {
         let rows = self.current_branch_rows();
         let plain = needle(self.overlays.picker.input.text()).is_empty();
-        let current = if !plain {
+        let is_current = |row: &BranchRow| {
+            matches!(row, BranchRow::Branch { index, .. }
+                if self.git.branches.get(*index).is_some_and(|b| b.current))
+        };
+        let selectable = |row: &BranchRow| {
+            matches!(
+                row,
+                BranchRow::Branch { .. } | BranchRow::Tag(_) | BranchRow::CurrentHead(_)
+            )
+        };
+        // 当前分支与自己比较没有结果；与单个文件比较时可以看出尚未提交的改动，照常选中。
+        let skips_current = self.picker_compares_branch()
+            && (self.overlays.picker.compare_file.as_ref()).is_none_or(|(root, path)| root == path);
+        let current = if !plain || skips_current {
             None
         } else if self.picker_chooses_form_base() {
             self.applied_form_base_row(&rows)
@@ -930,20 +955,14 @@ impl App {
         } else if matches!(rows.first(), Some(BranchRow::Locals { recent: true, .. })) {
             None
         } else {
-            rows.iter().position(|row| {
-                matches!(row, BranchRow::Branch { index, .. }
-                    if self.git.branches.get(*index).is_some_and(|b| b.current))
-            })
+            rows.iter().position(is_current)
         };
         self.overlays.picker.selected = current
             .or_else(|| {
-                rows.iter().position(|row| {
-                    matches!(
-                        row,
-                        BranchRow::Branch { .. } | BranchRow::Tag(_) | BranchRow::CurrentHead(_)
-                    )
-                })
+                let skipped = |row: &BranchRow| skips_current && is_current(row);
+                rows.iter().position(|row| selectable(row) && !skipped(row))
             })
+            .or_else(|| rows.iter().position(selectable))
             .or_else(|| (!rows.is_empty()).then_some(0))
             .unwrap_or(0);
         self.overlays.picker.default = plain.then_some(self.overlays.picker.selected);
@@ -1159,6 +1178,10 @@ impl App {
                 let target = self.overlays.picker.compare_file.take();
                 self.close_picker();
                 match target {
+                    // 目标是仓库根目录时比较整个分支，从当前分支的改动看起。
+                    Some((root, path)) if root == path => {
+                        self.git_compare_branch(rev, label, false);
+                    }
                     Some((root, path)) => self.compare_file_with_branch(root, path, rev, label),
                     None => self.change_compare_target(rev, label),
                 }
@@ -1287,13 +1310,17 @@ impl App {
     fn toggle_branch_folder(&mut self, remote: bool, path: String) {
         let before = self.picker_fold_before();
         let key = (remote, path);
-        let folders = if self.picker_chooses_form_base() {
+        let form_base = self.picker_chooses_form_base();
+        let folders = if form_base {
             &mut self.overlays.picker.form_branch_folders
         } else {
             &mut self.git.branch_folders
         };
         if !folders.remove(&key) {
             folders.insert(key);
+        }
+        if !form_base {
+            self.git.refs_version += 1;
         }
         let branches = self.git.branches.clone();
         self.keep_branch_selection(&branches);
@@ -1405,9 +1432,6 @@ impl App {
     /// 关闭选择器，从 `from`（`None` 是当前分支）新建分支 `name` 并切换过去。
     fn create_branch_from_picker(&mut self, name: String, from: Option<String>) {
         self.close_picker();
-        self.git_new_branch(name, from, true);
+        self.git_new_branch(name, from, true, None);
     }
 }
-
-#[cfg(test)]
-mod tests;

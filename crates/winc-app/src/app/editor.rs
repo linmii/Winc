@@ -7,12 +7,14 @@ use super::*;
 
 pub(super) mod bookmarks;
 pub(crate) mod clipboard;
+pub(crate) mod color_picker;
 pub(crate) mod compare;
 pub(super) mod conflict;
 pub(super) mod cursors;
 pub(crate) mod definition;
 pub(super) mod editing;
 pub(super) mod find;
+pub(super) mod find_field;
 pub(super) mod folding;
 pub(super) mod format;
 pub(crate) mod hex;
@@ -22,6 +24,7 @@ pub(crate) mod links;
 pub(super) mod navigation;
 pub(super) mod paste;
 pub(super) mod scrollbar;
+pub(super) mod snippet;
 pub(super) mod sticky;
 pub(super) mod symbols;
 
