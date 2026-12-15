@@ -43,7 +43,7 @@ fn draw_search(app: &mut App, frame: &mut Frame<'_>, keys: &KeysLayout) -> Optio
     if focused {
         frame.rounded(search.inset(-1.5, -1.5), RADIUS_ROW + 1.5, p.accent);
     }
-    frame.rounded(search, RADIUS_ROW, p.input_bg.unwrap_or(p.editor_bg));
+    frame.rounded(search, RADIUS_ROW, p.editor_bg);
     if !focused {
         outline(frame, p.border, search);
     }
@@ -384,7 +384,7 @@ fn draw_edit_controls(
     let w = (frame.measure(Font::ui(size), &text) + 20.0).max(KEYS_FIELD_W);
     let field = Rect::new(x, y, w, KEYS_FIELD_H);
     // 外圈用描边而不是铺底后再遮住，淡入途中不透出强调色。
-    frame.rect_clipped(field, RADIUS_ROW, p.input_bg.unwrap_or(p.editor_bg), clip);
+    frame.rect_clipped(field, RADIUS_ROW, p.editor_bg, clip);
     let ring = field.inset(-0.75, -0.75);
     let r = RADIUS_ROW + 0.75;
     let shapes = Stroke::rounded_rect(Rect::new(ring.x, ring.y, ring.w, ring.h), r);

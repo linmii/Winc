@@ -54,7 +54,7 @@ pub struct Config {
     ///
     /// 可用范围见 [`Config::EDITOR_SIZE_RANGE`]。
     pub editor_size: Option<f32>,
-    /// 代码关键字是否使用斜体；未设置时跟随当前主题，其余语法类别保持主题样式。
+    /// 代码关键字是否使用斜体，默认关闭；注释斜体单独设置。
     pub editor_keyword_italic: Option<bool>,
     /// 编辑区行高与字号之比；未设置时为 20/13，即 13 号字配 20 像素的行高。
     ///

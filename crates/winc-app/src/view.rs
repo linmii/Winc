@@ -653,14 +653,9 @@ fn field_box(
             let inner = Rect::new(x, y, snap(rect.right()) - x, snap(rect.bottom()) - y);
             let ring = scale.round().max(1.0) / scale;
             frame.rounded(inner.inset(-ring, -ring), RADIUS_ROW + ring, color);
-            frame.rounded(inner, RADIUS_ROW, p.input_bg.unwrap_or(p.editor_bg));
+            frame.rounded(inner, RADIUS_ROW, p.editor_bg);
         }
-        None => frame.rounded(
-            rect,
-            RADIUS_ROW,
-            p.input_bg
-                .unwrap_or_else(|| workspace::panel::over(base, p.hover)),
-        ),
+        None => frame.rounded(rect, RADIUS_ROW, workspace::panel::over(base, p.hover)),
     }
 }
 

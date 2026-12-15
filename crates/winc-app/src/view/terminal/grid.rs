@@ -42,13 +42,13 @@ impl Colors<'_> {
         if self.reverse {
             self.p.editor_bg
         } else {
-            self.p.terminal_text
+            self.p.syntax_text
         }
     }
 
     pub(super) fn default_bg(&self) -> Color {
         if self.reverse {
-            self.p.terminal_text
+            self.p.syntax_text
         } else {
             self.p.editor_bg
         }
