@@ -422,7 +422,11 @@ impl App {
             self.click_plugin_input(x, y);
             return;
         }
-        // 设置浮层位于最上层，打开时所有点击都先交给它；独立设置窗口先响应无边框缩放与窗口按钮。
+        // 表单可能覆盖独立设置页，点击取消或重试时不能触发下方的设置项。
+        if self.overlays.form_dialog.is_some() {
+            self.click_form_dialog(x, y);
+            return;
+        }
         if self.settings.open {
             if self.is_settings_window() {
                 if let Some(direction) = self.resize_edge_at(x, y) {
@@ -439,11 +443,6 @@ impl App {
             self.click_settings(x, y);
             return;
         }
-        if self.overlays.form_dialog.is_some() {
-            self.click_form_dialog(x, y);
-            return;
-        }
-
         // 全屏查看的图位于编辑区上层，落在其范围内的点击只由查看器处理。
         if self.diagram_view_mouse_down(x, y) {
             return;
@@ -576,6 +575,7 @@ impl App {
                 }
             }
             Target::PdfThumb(to) => self.scroll_pdf_to(to),
+            Target::GifToggle => self.toggle_gif(),
             Target::PdfTool(tool) => self.press_pdf_tool(tool),
             Target::LatexStatus => self.open_latex_problems(),
             Target::LatexProblem(line) => self.go_to_latex_problem_line(line),
@@ -721,6 +721,7 @@ impl App {
                 if let (
                     2,
                     crate::app::git::log::LogTarget::Row(row)
+                    | crate::app::git::log::LogTarget::Dot(row)
                     | crate::app::git::log::LogTarget::Avatar(row),
                 ) = (count, target)
                 {

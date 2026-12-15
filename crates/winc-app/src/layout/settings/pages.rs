@@ -152,7 +152,7 @@ impl SettingsPage {
                 }
                 sections.push(group(
                     t!("settings-group-settings-file"),
-                    vec![S::ExportSettings, S::ImportSettings],
+                    vec![S::OpenConfig, S::ExportSettings, S::ImportSettings],
                 ));
                 sections
             }
@@ -186,6 +186,7 @@ impl SettingsPage {
                         t!("settings-dark-theme"),
                         vec![S::DarkTheme, S::NewTheme(true)],
                     ),
+                    group(t!("settings-app-icon"), vec![S::AppIcon]),
                     group(
                         t!("settings-group-font"),
                         vec![S::UiFont, S::UiSize, S::FontWeight],
@@ -469,12 +470,21 @@ impl SettingsPage {
                 ]
             }
             SettingsPage::Remote => {
+                let remote_env = listed.remote_env.iter().map(|&name| S::RemoteEnv(name));
                 let mut sections = vec![
                     group(
                         t!("settings-group-sign-in"),
                         vec![S::RemoteRememberPasswords],
                     ),
                     group(t!("settings-group-git"), vec![S::RemoteGitIdentity]),
+                    group(
+                        t!("settings-group-remote-defaults"),
+                        vec![S::RemoteServerDir],
+                    ),
+                    group(
+                        t!("settings-group-remote-env"),
+                        remote_env.chain([S::AddRemoteEnv]).collect(),
+                    ),
                 ];
                 // 打开的目录在远端主机上时列出这台主机的设置，标题中写明主机。
                 if let Some(host) = listed.remote_host {
@@ -556,6 +566,7 @@ impl SettingsPage {
                         S::Website,
                         S::Repository,
                         S::Community,
+                        S::Discord,
                         S::Sponsor,
                         S::License,
                     ],
@@ -594,9 +605,13 @@ impl Setting {
             | S::QuitOnLastWindowClose => SettingsPage::General,
             S::Proxy => SettingsPage::General,
             S::CheckUpdates => SettingsPage::About,
-            S::Theme | S::LightTheme | S::DarkTheme | S::UiFont | S::UiSize | S::FontWeight => {
-                SettingsPage::Appearance
-            }
+            S::Theme
+            | S::LightTheme
+            | S::DarkTheme
+            | S::AppIcon
+            | S::UiFont
+            | S::UiSize
+            | S::FontWeight => SettingsPage::Appearance,
             S::Zoom | S::StatusBar | S::Animations | S::SmoothScrolling | S::SystemTitleBar => {
                 SettingsPage::Appearance
             }
@@ -732,7 +747,7 @@ impl Setting {
             | S::AiHeader(_)
             | S::AddAiHeader => SettingsPage::Ai,
             S::ExplorerMenu | S::FileAssociations => SettingsPage::General,
-            S::ExportSettings | S::ImportSettings => SettingsPage::General,
+            S::OpenConfig | S::ExportSettings | S::ImportSettings => SettingsPage::General,
             S::InstallPlugin
             | S::PluginSearch
             | S::PluginUpdateAll
@@ -775,11 +790,17 @@ impl Setting {
             | S::LspModule
             | S::PluginsModule => SettingsPage::Modules,
             S::RemoteRememberPasswords | S::RemoteGitIdentity => SettingsPage::Remote,
-            S::HostShell | S::HostServerDir | S::HostEnv(_) | S::AddHostEnv => SettingsPage::Remote,
+            S::RemoteServerDir
+            | S::RemoteEnv(_)
+            | S::AddRemoteEnv
+            | S::HostShell
+            | S::HostServerDir
+            | S::HostEnv(_)
+            | S::AddHostEnv => SettingsPage::Remote,
             S::Version | S::Updates | S::ReleaseNotes | S::Website | S::Repository => {
                 SettingsPage::About
             }
-            S::Community | S::Sponsor | S::License => SettingsPage::About,
+            S::Community | S::Discord | S::Sponsor | S::License => SettingsPage::About,
             S::Keymap | S::KeyMatches | S::KeySearch => SettingsPage::Keys,
         }
     }

@@ -129,7 +129,7 @@ workspace-search-include = Include
 workspace-search-include-example = e.g. src, *.rs
 workspace-search-exclude = Exclude
 workspace-search-include-ignored = Search Ignored Files (excluded by .gitignore and similar rules)
-workspace-search-open-only = Search Only in Open Files (including untitled documents)
+workspace-search-open-only = Search Only in Open Files
 workspace-search-mask-apply = Apply file mask
 workspace-search-mask-pause = Pause file mask
 workspace-search-exclude-example = e.g. *.min.js, docs
@@ -375,6 +375,10 @@ workspace-picker-languages = { $count ->
         [one] { $count } language
        *[other] { $count } languages
     }
+workspace-picker-wsl = { $count ->
+        [one] { $count } distribution
+       *[other] { $count } distributions
+    }
 workspace-picker-notices = { $count ->
         [one] { $count } notice
        *[other] { $count } notices
@@ -419,6 +423,7 @@ workspace-picker-no-matching-recent-files = No matching recent files
 workspace-picker-recently-opened = Recently opened
 workspace-picker-no-matching-commands = No matching commands
 workspace-picker-no-matching-languages = No matching languages
+workspace-picker-no-matching-wsl = No matching WSL distributions
 workspace-picker-no-notices = No notices yet
 workspace-picker-no-matching-notices = No matching notices
 workspace-picker-recently-used = Recently used
@@ -427,6 +432,7 @@ workspace-picker-no-symbols = No symbols found in this file
 workspace-picker-no-matching-symbols = No matching symbols
 workspace-picker-folders-placeholder = Search by name or path…
 workspace-picker-languages-placeholder = Select a language…
+workspace-picker-wsl-placeholder = Select a WSL distribution…
 workspace-picker-notices-placeholder = Filter notices…
 workspace-picker-folders-new-window = { $platform ->
     [macos] ⌥↩

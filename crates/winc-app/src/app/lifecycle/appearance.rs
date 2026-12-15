@@ -3,6 +3,12 @@
 use super::*;
 use winc_syntax::TokenKind;
 
+/// 独立设置窗口在 100% 缩放下的最小尺寸（逻辑像素）。
+pub(super) fn settings_window_min(zoom: f32) -> (f64, f64) {
+    let zoom = f64::from(zoom);
+    ((660.0 * zoom).round(), (480.0 * zoom).round())
+}
+
 impl App {
     /// 编辑区语法字体：用户的关键字斜体偏好优先，其余类别由主题决定。
     /// 普通行、自动换行、粘滞标题和差异视图共用此入口，切换时无需重做语法分析。
@@ -41,6 +47,12 @@ impl App {
     /// 回有效范围。
     pub(in crate::app) fn apply_zoom(&mut self) {
         self.sync_zoom();
+        if self.is_settings_window()
+            && let Some(window) = &self.window.handle
+        {
+            let (min_w, min_h) = settings_window_min(self.zoom());
+            window.set_min_inner_size(Some(winit::dpi::LogicalSize::new(min_w, min_h)));
+        }
         self.place_traffic_lights();
         self.relayout();
         self.clamp_scroll();
@@ -55,6 +67,7 @@ impl App {
             .as_ref()
             .map_or(1.0, |renderer| renderer.scale());
         self.metrics = TextMetrics::of(&self.frame.fonts, &self.fonts, scale);
+        self.editor.set_advance(self.metrics.advance);
     }
 
     /// 按配置应用新的字号（逻辑像素）。
