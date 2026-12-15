@@ -214,8 +214,7 @@ impl Custom {
                         when,
                     };
                     table.retain(|b| !b.yields_to(&new));
-                    let both = |b: &Binding| b.yields_to(&new) && new.yields_to(b);
-                    added.retain(|b| b.action == *action || !both(b));
+                    added.retain(|b| b.action == *action || !b.yields_to(&new));
                     added.push(new);
                 }
             }
@@ -246,6 +245,16 @@ pub fn clashes(a: Keys, b: Keys) -> bool {
     a.0 == b.0 && (a.1 == b.1 || a.1.is_none() || b.1.is_none())
 }
 
+/// 返回命令 `action` 在方案 `preset`（及系统 `os`）下的生效范围；当前方案未绑定时回退到其他方案，
+/// 都没有时使用 [`Action::unbound_scope`]。
+pub fn action_scopes(action: Action, preset: Preset, os: Os) -> Vec<When> {
+    let base = preset.bindings(os);
+    let mut others: Option<Vec<Vec<Binding>>> = None;
+    scopes(action, &base, || {
+        others.get_or_insert_with(|| Preset::ALL.map(|p| p.bindings(os)).to_vec())
+    })
+}
+
 /// 返回命令 `action` 的生效范围：取自 `table`，其中没有时取自 `presets` 返回的各方案的表，
 /// 都没有时使用该命令的默认范围。
 fn scopes<'a>(
@@ -253,9 +262,6 @@ fn scopes<'a>(
     table: &[Binding],
     presets: impl FnOnce() -> &'a mut Vec<Vec<Binding>>,
 ) -> Vec<When> {
-    if matches!(action, Action::Plugin(_)) {
-        return vec![When::Editor];
-    }
     let collect = |table: &[Binding]| {
         let mut scopes: Vec<When> = Vec::new();
         for b in table.iter().filter(|b| b.action == action) {

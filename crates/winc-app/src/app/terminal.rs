@@ -15,6 +15,7 @@ mod find;
 pub(crate) mod groups;
 mod helper;
 pub(in crate::app) use helper::reported_path;
+pub(crate) mod images;
 mod keys;
 pub(crate) mod link;
 mod list_edge;
@@ -352,7 +353,7 @@ impl TerminalPanel {
             FromHelper::Frame { tab, .. } | FromHelper::Blocks { tab, .. } => shows(*tab),
             FromHelper::Event {
                 tab,
-                event: Event::Link(..),
+                event: Event::Link(..) | Event::Graphics(..),
             } => shows(*tab),
             FromHelper::Event { .. }
             | FromHelper::Process { .. }
@@ -1126,6 +1127,7 @@ impl App {
     /// 换了正在看的标签：把它攒着的额度发出去，马上拿到最新的一帧。
     fn terminal_activated(&mut self) {
         self.drop_other_tab_state();
+        self.sync_run_config_with_active_tab();
         let t = &mut self.terminal;
         let (Some(client), Some(tab)) = (&t.client, t.tabs.get_mut(t.active)) else {
             return;

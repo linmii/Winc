@@ -7,7 +7,7 @@
 | `dev` | 上游开发分支的镜像，不提交自定义修改 | `upstream/dev` |
 | `main` | 上游稳定分支的镜像，不提交自定义修改 | `upstream/main` |
 | `codex/dev` | 自定义功能与上游开发版的整合 | `dev` 和功能分支 |
-| `codex/main` | 已验证的自定义整合版本，保留上游稳定分支历史 | `main` 和 `codex/dev` |
+| `codex/main` | 已验证的自定义整合版本 | 仅 `codex/dev` |
 
 `dev` 和 `main` 同步后应与各自的上游分支指向相同提交。文档、打包配置和功能修改
 都只进入自定义分支。
@@ -26,23 +26,23 @@ rtk git switch dev
 rtk git merge --ff-only upstream/dev
 rtk git switch main
 rtk git merge --ff-only upstream/main
-rtk git push origin dev main
 ```
 
-然后按 `dev → codex/dev → codex/main` 整合。`codex/main` 同时合入 `main`，
-保留上游稳定分支的发布历史。解决冲突并完成相关测试后推送：
+然后按 `dev → codex/dev → codex/main` 整合。若上游 `main` 有尚未进入 `dev`
+的独有改动，先单独评估，不直接合入 `codex/main`。
 
 ```sh
-rtk git switch codex/dev
-rtk git merge dev
+rtk git switch -c fix-sync-vX.Y.Z codex/dev
+rtk git merge --no-ff dev
 # 解决冲突、验证后：
-rtk git push origin codex/dev
+rtk git switch codex/dev
+rtk git merge --ff-only fix-sync-vX.Y.Z
 
 rtk git switch codex/main
-rtk git merge main
-rtk git merge codex/dev
-# 解决冲突、验证后：
-rtk git push origin codex/main
+rtk git merge --no-ff codex/dev
+# 确认两个自定义分支的文件内容一致后再推送：
+rtk git diff --exit-code codex/dev codex/main
+rtk git push --atomic origin dev main codex/dev codex/main
 ```
 
 这些步骤需要手动执行；创建分支不会自动持续同步源仓库。

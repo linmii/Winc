@@ -5,6 +5,7 @@
 
 pub(crate) mod about;
 mod adopt;
+pub(in crate::app) mod app_icon;
 mod card;
 mod choices;
 pub(in crate::app) mod diagnostics;
@@ -118,6 +119,9 @@ pub struct SettingsState {
     ///
     /// 渲染失败时像素为空，不再重试，图标不显示。
     pub logo: Option<(u32, Vec<u8>)>,
+    /// 「应用图标」一组各款式的缩略图：渲染时的边长（物理像素）和各款式的 RGBA 像素，按
+    /// [`winc_config::AppIcon::ALL`] 的顺序；关闭浮层时释放。
+    pub icons: Option<(u32, Vec<Vec<u8>>)>,
     /// 这次显示「关于」页是否已经播放过图标的动画；离开该页或重新打开设置后再播放一次。
     pub logo_played: bool,
     /// 快捷键页的搜索框：按命令名或按键搜索。
@@ -239,16 +243,51 @@ impl App {
         );
     }
 
+    /// 在独立设置窗口中把 `request` 交给最近活跃的主编辑窗口，设置窗口保持打开。
+    pub(in crate::app) fn hand_to_editor(&self, request: crate::winc::EditorRequest) {
+        self.link
+            .shared
+            .request(crate::winc::Request::InEditor(request));
+    }
+
+    /// 执行独立设置窗口交来的 `request`，本窗口是接收它的主编辑窗口。
+    pub(crate) fn run_editor_request(&mut self, request: crate::winc::EditorRequest) {
+        use crate::winc::EditorRequest as Request;
+        match request {
+            Request::OpenFile(path) => self.open_path(&path),
+            Request::PluginDoc(folder, kind) => self.open_plugin_doc(&folder, kind),
+            Request::Output(title, text) => self.show_output_tab(&title, &text),
+            Request::PluginLog(plugin, text) => self.show_plugin_log_text(&plugin, &text),
+            Request::ReleaseNotes => self.open_release_notes(crate::release_notes::Scope::All),
+            Request::CommunityReadme(full_name, html_url) => {
+                self.open_community_readme_of(full_name, html_url);
+            }
+            Request::CommunityOverview(full_name, html_url) => {
+                self.open_community_overview_of(full_name, html_url);
+            }
+            Request::Changelog(title, text) => self.show_changelog_tab(&title, text),
+        }
+    }
+
     /// 从设置里打开一个可编辑文件：独立设置窗口路由到最近活跃的主编辑窗口，浮层模式关闭设置并在当前窗口打开。
     pub(in crate::app) fn open_from_settings(&mut self, path: PathBuf) {
         if self.is_settings_window() {
-            self.link
-                .shared
-                .request(crate::winc::Request::OpenInEditor(path));
+            self.hand_to_editor(crate::winc::EditorRequest::OpenFile(path));
         } else {
             self.close_settings();
             self.open_path(&path);
         }
+    }
+
+    /// 打开全局配置文件（`config.json`）；文件尚未创建时先写入当前配置。
+    pub(in crate::app) fn open_global_config(&mut self) {
+        let Some(path) = self.store.config_path.clone() else {
+            return;
+        };
+        if !winc_backend::fs::exists(&path) {
+            self.save_config();
+        }
+        self.open_from_settings(path);
     }
 
     /// 打开设置；窗口模式下请求打开或聚焦全局单例的独立「设置」窗口，无头测试下在当前窗口内打开浮层。
@@ -297,6 +336,14 @@ impl App {
             }
             crate::winc::SettingsTarget::Plugin(index) => {
                 self.open_plugin_settings_local(index);
+            }
+            crate::winc::SettingsTarget::Shortcut(row) => {
+                self.settings_show_page(SettingsPage::Keys);
+                self.set_recording(false);
+                self.settings.keys_query.set_text("");
+                self.settings.keys_recorded = false;
+                self.settings.scroll = 0.0;
+                self.start_key_edit(row, true);
             }
         }
         self.request_redraw();
@@ -382,6 +429,7 @@ impl App {
         if self.is_settings_window() {
             self.set_recording(false);
             self.ime.field_preedit.clear();
+            self.remember_window();
             self.hide_window();
             return;
         }
@@ -416,6 +464,7 @@ impl App {
         self.settings.error = None;
         self.settings.hover = None;
         self.settings.logo = None;
+        self.settings.icons = None;
         self.ime.field_preedit.clear();
 
         self.set_recording(false);
@@ -441,7 +490,7 @@ impl App {
         let layout = self.settings_layout();
         if layout.page == SettingsPage::Keys
             && !layout.searching
-            && let Some(part) = self.keys_part_at(layout.body, x, y)
+            && let Some(part) = self.keys_part_at(&layout, x, y)
         {
             return Some(part);
         }
@@ -577,10 +626,12 @@ impl App {
             scroll: self.settings.scroll,
             offset: self.settings.offset,
             standalone: self.is_settings_window(),
-            nav_top: if self.is_settings_window()
-                && cfg!(target_os = "macos")
-                && !self.window.fullscreen
-            {
+            controls: self.layout.controls,
+            nav_top: if !self.is_settings_window() || self.window.fullscreen {
+                0.0
+            } else if self.layout.controls_left.w > 0.0 {
+                crate::theme::SETTINGS_HEADER
+            } else if cfg!(target_os = "macos") {
                 crate::theme::SETTINGS_STANDALONE_HEADER
             } else {
                 0.0
@@ -785,16 +836,16 @@ impl App {
         let query = self.settings.keys_query.text();
         let recorded = self.settings.keys_recorded;
         let keep = |row: &keymap::Row| keymap::row_matches(row, query, Os::CURRENT, recorded);
-        let body = self.settings_layout().body;
+        let settings = self.settings_layout();
         let scroll = self.settings.scroll;
         let source = (keymap::current_rows(), self.plugin_key_rows().page);
-        let layout = KeysLayout::compute(body, source.clone(), keep, rows, scroll);
+        let layout = KeysLayout::compute(&settings, source.clone(), keep, rows, scroll);
         // 收起一行后列表变短，滚动量超出范围时内容贴住底部。
         let max = layout.max_scroll();
         if scroll <= max {
             return layout;
         }
-        KeysLayout::compute(body, source, keep, rows, max)
+        KeysLayout::compute(&settings, source, keep, rows, max)
     }
 
     /// 录制按键时处理一次按键 `stroke`：写入搜索框。
@@ -998,14 +1049,17 @@ impl App {
             SettingControl::Stepper => self.settings_adjust(setting, forward),
             SettingControl::ThemeList => {
                 let dark = setting == Setting::DarkTheme;
-                let current = self.theme_slot(dark);
-                // 到两端后停止，不绕回。
-                let next = if forward {
-                    (current + 1).min(self.themes.list(dark).len() - 1)
-                } else {
-                    current.saturating_sub(1)
-                };
+                let next = step_index(self.theme_slot(dark), self.themes.list(dark).len(), forward);
                 self.set_named_theme(dark, next);
+                self.settings_scroll_into_view();
+            }
+            SettingControl::AppIcons => {
+                let current = winc_config::AppIcon::ALL
+                    .iter()
+                    .position(|&icon| icon == self.app_icon())
+                    .unwrap_or(0);
+                let next = step_index(current, winc_config::AppIcon::ALL.len(), forward);
+                self.set_app_icon(winc_config::AppIcon::ALL[next]);
                 self.settings_scroll_into_view();
             }
             SettingControl::Themes => {
@@ -1013,12 +1067,7 @@ impl App {
                     .iter()
                     .position(|(c, _)| *c == self.theme_choice)
                     .unwrap_or(0);
-                // 到两端后停止，不绕回。
-                let next = if forward {
-                    (current + 1).min(THEME_CHOICES.len() - 1)
-                } else {
-                    current.saturating_sub(1)
-                };
+                let next = step_index(current, THEME_CHOICES.len(), forward);
                 self.set_theme_choice(THEME_CHOICES[next].0);
             }
             SettingControl::Switch => self.settings_set_switch(setting, forward),
@@ -1083,9 +1132,10 @@ impl App {
             SettingControl::Product => self.settings_copy_value(setting),
             SettingControl::Preview => {}
             SettingControl::Link => self.settings_open_link(setting),
-            SettingControl::Stepper | SettingControl::Themes | SettingControl::ThemeList => {
-                self.settings_step(true)
-            }
+            SettingControl::Stepper
+            | SettingControl::Themes
+            | SettingControl::ThemeList
+            | SettingControl::AppIcons => self.settings_step(true),
             SettingControl::Search => self.set_focus(Focus::KeySearch),
             SettingControl::Checks => self.toggle_plugin_check(setting, self.plugin_check_focus()),
         }
@@ -1185,4 +1235,13 @@ pub(crate) struct Store {
     pub(crate) state_requests: u64,
     /// 配置的版本号：本窗口每写入一次配置文件加 1，应用层据此把新配置发给其他窗口。
     pub(crate) config_rev: u64,
+}
+
+/// 在长度 `len` 的选项列表中从 `current` 向左或向右移一格，到两端后停止，不绕回。
+fn step_index(current: usize, len: usize, forward: bool) -> usize {
+    if forward {
+        (current + 1).min(len.saturating_sub(1))
+    } else {
+        current.saturating_sub(1)
+    }
 }

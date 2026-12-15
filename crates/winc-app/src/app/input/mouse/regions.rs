@@ -253,6 +253,10 @@ impl App {
                 };
                 self.set_named_theme(dark, index);
             }
+            Some(SettingsPart::AppIcon(icon)) => {
+                self.settings.selected = crate::layout::Setting::AppIcon;
+                self.set_app_icon(icon);
+            }
             Some(SettingsPart::Switch(setting)) => {
                 self.settings.selected = setting;
                 self.settings_toggle(setting);
@@ -792,7 +796,7 @@ impl App {
         self.set_focus(Focus::Editor);
         self.ime.preedit.clear();
         let x = x.max(self.layout.text.x);
-        if let Some(anchor) = self.line_cell_at(x, y) {
+        if let Some(anchor) = self.line_at_units(x, y) {
             if let Some(doc) = self.editor.active_mut() {
                 doc.record_cursors();
             }
@@ -807,16 +811,16 @@ impl App {
         self.set_focus(Focus::Editor);
         self.ime.preedit.clear();
         let text_x = x.max(self.layout.text.x);
-        let Some(press) = self.line_cell_at(text_x, y) else {
+        let Some(press) = self.line_at_units(text_x, y) else {
             return;
         };
         let tab_width = self.editor.active_tab_width();
         let Some(doc) = self.editor.active_mut() else {
             return;
         };
-        let anchor = doc.column_anchor(tab_width);
+        let anchor = doc.column_anchor_units(tab_width);
         doc.record_cursors();
-        doc.select_columns(anchor, press, tab_width);
+        doc.select_columns_units(anchor, press, tab_width);
         self.cursors_changed();
         self.start_text_drag(Drag::ColumnClick {
             origin: (x, y),

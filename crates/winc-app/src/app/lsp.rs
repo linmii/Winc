@@ -28,6 +28,7 @@ mod show;
 mod signature;
 mod symbols;
 pub(crate) mod tip;
+mod tree_marks;
 mod vue;
 mod workspace;
 
@@ -131,6 +132,8 @@ pub struct Probe {
     servers: Vec<Found>,
     /// 提供服务器的插件需要而找不到的程序，这时各条命令都不查找。
     missing: Option<Need>,
+    /// 项目的 `lsp.select` 值无法匹配任何命令或内置服务器时的警告文本；查找已降级到默认链。
+    selection_warning: Option<String>,
 }
 
 /// 一条服务器命令的查找结果。
@@ -142,13 +145,13 @@ struct Found {
     vue: bool,
     /// 当前复用的服务器。
     reuse: Option<Reuse>,
-    /// 程序是在插件指定的存放程序的目录中找到的，来自项目。
+    /// 程序由项目配置选定，或在插件指定的项目目录中找到。
     project: bool,
     install: Option<Box<Install>>,
 }
 
 impl Probe {
-    /// `key` 是否是在插件指定的存放程序的目录中找到的服务器。
+    /// `key` 是否由项目选定或来自项目目录。
     fn found_in_project(&self, key: &ServerKey) -> bool {
         (self.servers.iter()).any(|found| {
             found.project
@@ -203,6 +206,8 @@ struct Sent {
     synced: bool,
     /// 最后排入同步队列的文档版本。
     revision: u64,
+    /// 本会话最近一次采用的 `publishDiagnostics` 版本号，用于拒绝乱序到达的旧诊断。
+    diagnostic_version: Option<i32>,
     /// 最近发布的诊断中的错误和警告数。
     counts: (usize, usize),
     /// 最近拉取的诊断中的错误和警告数。
@@ -292,6 +297,10 @@ pub(crate) struct Manager {
     /// 按插件清单检查的文档。
     manifests: manifest::Manifests,
     projects: configured::Projects,
+    /// 本窗口文档诊断发生变化的递增版本，供文件树惰性缓存使用。
+    diagnostics_revision: u64,
+    /// 文件树中按路径汇总的 LSP 诊断缓存。
+    tree_marks: tree_marks::TreeMarks,
 }
 
 impl Manager {
@@ -308,6 +317,11 @@ impl Manager {
     /// 文档 `id` 是否使用服务器 `key`。
     fn uses(&self, id: DocumentId, key: &ServerKey) -> bool {
         self.keys(id).any(|k| k == key)
+    }
+
+    /// 递增本窗口诊断版本号，通知文件树惰性缓存重建。
+    pub(super) fn bump_diagnostics(&mut self) {
+        self.diagnostics_revision = self.diagnostics_revision.wrapping_add(1).max(1);
     }
 }
 
@@ -406,6 +420,7 @@ impl App {
         let shell = self.format.formatter.shell().clone();
         let settings = self.config.lsp_servers.clone();
         let project_options = self.lsp.projects.for_path(&path).cloned();
+        let selection = self.lsp.projects.selected(&path, language).cloned();
         let failed = self.link.shared.lsp.borrow().failed_programs();
         let work = move || {
             // 主目录按文件所在的主机取：远端的文件不受本机主目录的限制。
@@ -419,10 +434,37 @@ impl App {
                 let dir = root.as_deref().or(path.parent())?;
                 server_missing(&formatter, dir, needs, bins.as_deref())
             });
-            let commands: Vec<Option<&winc_config::LspCommand>> = match &configured {
-                Some(list) => list.iter().map(Some).collect(),
-                None => vec![None],
+            let selected = selection
+                .map(|name| configured::select_command(language, &name, configured.as_deref()));
+            // 名称未知时降级到用户的默认命令，不阻断 LSP；降级的警告由 lsp_probed 在状态栏显示。
+            let selection_warning = selected.as_ref().and_then(|s| {
+                if let configured::ProjectSelection::Unknown(msg) = s {
+                    Some(msg.clone())
+                } else {
+                    None
+                }
+            });
+            let commands: Vec<_> = match (&selected, &configured) {
+                (Some(configured::ProjectSelection::Named(cmd)), _) => vec![Some(cmd)],
+                (Some(configured::ProjectSelection::Environment), _) => vec![None],
+                (Some(configured::ProjectSelection::Unknown(_)), Some(list)) => {
+                    list.iter().map(Some).collect()
+                }
+                _ => match &configured {
+                    Some(list) => list.iter().map(Some).collect(),
+                    None => vec![None],
+                },
             };
+            // environment 哨兵：在项目目录中查找内置服务器，标记 project = true。
+            let environment_found = matches!(
+                selected.as_ref(),
+                Some(configured::ProjectSelection::Environment)
+            )
+            .then(|| {
+                root.as_deref()
+                    .and_then(|root| shell.lsp_environment_program(language, root))
+            })
+            .flatten();
             let mut servers: Vec<Found> = (commands.into_iter())
                 .map(|entry| {
                     let command = entry.map(|e| e.line.as_str());
@@ -430,17 +472,37 @@ impl App {
                         Some(need) => Err(missing_text(need)),
                         None => root.clone().ok_or_else(|| t!("lsp-unavailable").to_owned()),
                     };
-                    let mut project = false;
+                    // 名称未知的降级查找与用户自己的命令一样对待，不要求项目审批。
+                    // environment 哨兵找不到程序时也回落到 PATH 查找，不要求审批。
+                    let mut project = match selected.as_ref() {
+                        Some(configured::ProjectSelection::Named(_)) => true,
+                        Some(configured::ProjectSelection::Environment) => {
+                            environment_found.is_some()
+                        }
+                        _ => false,
+                    };
                     let mut vue = false;
                     let mut install = None;
                     let server = root.and_then(|root| {
-                        let resolved = match command {
-                            Some(command) if plugin => {
-                                shell.lsp_plugin_program(language, &root, command, bins.as_deref())
+                        // environment 哨兵：直接使用项目目录内找到的程序和参数，跳过 PATH 查找。
+                        let resolved = if let (
+                            Some(configured::ProjectSelection::Environment),
+                            Some((env_program, env_args)),
+                        ) = (selected.as_ref(), environment_found.as_ref())
+                        {
+                            Ok((env_program.clone(), env_args.clone(), true))
+                        } else {
+                            match command {
+                                Some(command) if plugin => shell.lsp_plugin_program(
+                                    language,
+                                    &root,
+                                    command,
+                                    bins.as_deref(),
+                                ),
+                                _ => shell
+                                    .lsp_program(language, &root, command, &failed)
+                                    .map(|(program, args)| (program, args, false)),
                             }
-                            _ => shell
-                                .lsp_program(language, &root, command, &failed)
-                                .map(|(program, args)| (program, args, false)),
                         };
                         let (program, args, from_project) = resolved
                             .inspect_err(|error| {
@@ -512,6 +574,7 @@ impl App {
                 navigated: false,
                 servers,
                 missing,
+                selection_warning,
             }
         };
         if let Some(proxy) = self.link.proxy.clone() {
@@ -565,6 +628,7 @@ impl App {
         }
         let epoch = probe.epoch;
         let (start, missing) = (probe.start, probe.missing.clone());
+        let selection_warning = probe.selection_warning.clone();
         if let Some(Some(wake)) = fell_back {
             self.lsp_failure(wake, probe.keys().next());
         }
@@ -573,21 +637,28 @@ impl App {
             && missing.is_none()
             && !self.excluded_lsp_path(&probe.path)
         {
-            // 可以安装的服务器由安装提示说明。
-            probe
-                .servers
-                .iter()
-                .filter_map(|found| {
-                    let error = found.server.as_ref().err()?;
-                    (found.install.is_none()
-                        && !self.lsp.probes.values().any(|p| {
-                            p.servers
-                                .iter()
-                                .any(|f| f.server.as_ref().err() == Some(error))
-                        }))
-                    .then(|| error.clone())
+            // 选择降级的警告排在首位，只提示一次；可以安装的服务器由安装提示说明。
+            let mut ws: Vec<String> = selection_warning
+                .into_iter()
+                .filter(|msg| {
+                    !self
+                        .lsp
+                        .probes
+                        .values()
+                        .any(|p| p.selection_warning.as_ref() == Some(msg))
                 })
-                .collect::<Vec<_>>()
+                .collect();
+            ws.extend(probe.servers.iter().filter_map(|found| {
+                let error = found.server.as_ref().err()?;
+                (found.install.is_none()
+                    && !self.lsp.probes.values().any(|p| {
+                        p.servers
+                            .iter()
+                            .any(|f| f.server.as_ref().err() == Some(error))
+                    }))
+                .then(|| error.clone())
+            }));
+            ws
         } else {
             Vec::new()
         };
@@ -659,7 +730,7 @@ impl App {
         let ids: Vec<_> = (self.lsp.probes.iter())
             .filter(|(_, probe)| {
                 self.lsp.navigation_origin(probe.id).is_none()
-                    && probe.configured.is_none()
+                    && self.lsp.projects.automatic(probe)
                     && probe.keys().any(|k| k == key)
             })
             .map(|(&id, _)| id)
@@ -1139,6 +1210,7 @@ impl App {
                         version: 1,
                         synced: caps.sync.change != winc_lsp::SyncKind::None,
                         revision: doc.revision,
+                        diagnostic_version: None,
                         counts: (0, 0),
                         pulled: (0, 0),
                     };
@@ -1149,6 +1221,9 @@ impl App {
         drop(hub);
         drop(policy);
         self.lsp.elsewhere = elsewhere;
+        if !detached.is_empty() {
+            self.lsp.bump_diagnostics();
+        }
         for id in detached {
             self.forget_lsp_features(id);
         }
@@ -1247,11 +1322,19 @@ impl App {
                 Delivery::Diagnostics(key, diagnostics) => {
                     let session = self.lsp.sessions.entry(key.clone()).or_default();
                     let (id, keep) = take_diagnostics(session, &mut self.editor, &diagnostics);
-                    redraw |= id.is_some_and(|id| visible.contains(&id));
-                    if keep && let Some(server) = hub.borrow_mut().get_mut(&key) {
-                        server
-                            .diagnostics
-                            .insert(diagnostics.uri.clone(), diagnostics);
+                    if id.is_some() {
+                        self.lsp.bump_diagnostics();
+                        redraw = true;
+                    }
+                    if keep {
+                        let mut hub = hub.borrow_mut();
+                        if let Some(server) = hub.get_mut(&key) {
+                            server
+                                .diagnostics
+                                .insert(diagnostics.uri.clone(), diagnostics);
+                            hub.bump_diagnostics();
+                            redraw = true;
+                        }
                     }
                 }
                 Delivery::Response {
@@ -1301,6 +1384,10 @@ impl App {
                 Delivery::Failed(wake) => notices.push(wake),
             }
         }
+        if !detached.is_empty() || exited {
+            self.lsp.bump_diagnostics();
+            redraw = true;
+        }
         for id in detached {
             self.forget_lsp_features(id);
         }
@@ -1334,10 +1421,11 @@ impl App {
     }
 }
 
-/// 采用与文档当前版本相符的诊断，返回诊断已更新的已打开文档，以及诊断是否应进入问题缓存。
+/// 采用未早于已接受诊断版本的诊断，返回诊断已更新的已打开文档，以及诊断是否应进入问题缓存。
 ///
-/// 带版本且与已发送版本不符，或文档在已发送版本之后已经修改的诊断整条忽略。不接收文档改动
-/// 通知的服务器（如 `bacon-ls`，仅在保存时检查磁盘文件）由自身维护版本计数，不比较协议版本。
+/// 乱序到达的旧诊断版本，或文档在已发送版本之后已经修改的诊断整条忽略。部分接收 `didChange` 的
+/// 服务器（如开启 `updateOnInsert` 的 `bacon-ls`）在 `publishDiagnostics` 中仍使用自身维护的单调
+/// 计数，因此不要求与客户端文档版本号相等。
 fn take_diagnostics(
     session: &mut Session,
     editor: &mut winc_editor::Editor,
@@ -1347,7 +1435,10 @@ fn take_diagnostics(
     else {
         return (None, true);
     };
-    if sent.version_stale(diagnostics.version) {
+    if matches!(
+        (sent.diagnostic_version, diagnostics.version),
+        (Some(last), Some(v)) if v < last
+    ) {
         return (None, false);
     }
     let Some(doc) = editor.document_mut(id) else {
@@ -1355,6 +1446,9 @@ fn take_diagnostics(
     };
     if !doc.set_lsp_diagnostics(sent.server, sent.revision, diagnostics.items.clone()) {
         return (None, false);
+    }
+    if let Some(version) = diagnostics.version {
+        sent.diagnostic_version = Some(version);
     }
     sent.counts = counts(&diagnostics.items);
     (Some(id), true)
