@@ -6,10 +6,7 @@ impl App {
     /// 开关 `setting` 当前是否开启。
     pub(crate) fn switch_on(&self, setting: Setting) -> bool {
         match setting {
-            Setting::KeywordItalic => {
-                self.editor_token_font(winc_syntax::TokenKind::Keyword)
-                    .italic
-            }
+            Setting::KeywordItalic => self.config.editor_keyword_italic == Some(true),
             Setting::TrimTrailingWhitespace => {
                 self.config.files_trim_trailing_whitespace == Some(true)
             }

@@ -1,7 +1,6 @@
 //! 外观：界面缩放、字体、字号和主题。
 
 use super::*;
-use winc_syntax::TokenKind;
 
 /// 独立设置窗口在 100% 缩放下的最小尺寸（逻辑像素）。
 pub(super) fn settings_window_min(zoom: f32) -> (f64, f64) {
@@ -10,18 +9,6 @@ pub(super) fn settings_window_min(zoom: f32) -> (f64, f64) {
 }
 
 impl App {
-    /// 编辑区语法字体：用户的关键字斜体偏好优先，其余类别由主题决定。
-    /// 普通行、自动换行、粘滞标题和差异视图共用此入口，切换时无需重做语法分析。
-    pub(crate) fn editor_token_font(&self, kind: TokenKind) -> Font {
-        let mut font = Font::mono(self.fonts.code);
-        font.italic = match (kind, self.config.editor_keyword_italic) {
-            (TokenKind::Keyword, Some(italic)) => italic,
-            (TokenKind::Comment, _) => self.config.editor_italic_comments.unwrap_or(true),
-            _ => self.palette.token_italic(kind),
-        };
-        font
-    }
-
     /// 返回界面缩放倍数（配置中的 `ui.zoom` 除以 100，未设置时为 1）。
     pub(crate) fn zoom(&self) -> f32 {
         f32::from(self.config.ui_zoom.unwrap_or(100)) / 100.0

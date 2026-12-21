@@ -159,7 +159,7 @@ impl BuiltIn {
     }
 }
 
-static BUILT_INS: [BuiltIn; 19] = [
+static BUILT_INS: [BuiltIn; 16] = [
     BuiltIn::new("winc-day", WINC_DAY_TOKENS, None, &WINC_DAY, || {
         t!("settings-theme-name-winc-day")
     }),
@@ -178,20 +178,6 @@ static BUILT_INS: [BuiltIn; 19] = [
     BuiltIn::new("mist", MIST_TOKENS, None, &MIST, || {
         t!("settings-theme-name-mist")
     }),
-    BuiltIn::new(
-        "catppuccin-latte",
-        CATPPUCCIN_LATTE_TOKENS,
-        Some(adjust_catppuccin_latte),
-        &CATPPUCCIN_LATTE,
-        || t!("settings-theme-name-catppuccin-latte"),
-    ),
-    BuiltIn::new(
-        "atom-one-light",
-        ATOM_ONE_LIGHT_TOKENS,
-        Some(adjust_one_light),
-        &ATOM_ONE_LIGHT,
-        || t!("settings-theme-name-atom-one-light"),
-    ),
     BuiltIn::new("veil-snow", VEIL_SNOW_TOKENS, None, &VEIL_SNOW, || {
         t!("settings-theme-name-veil-snow")
     }),
@@ -216,13 +202,6 @@ static BUILT_INS: [BuiltIn; 19] = [
     BuiltIn::new("dusk", DUSK_TOKENS, None, &DUSK, || {
         t!("settings-theme-name-dusk")
     }),
-    BuiltIn::new(
-        "one-dark-pro-italic-vivid",
-        ONE_DARK_PRO_TOKENS,
-        Some(adjust_one_dark_pro),
-        &ONE_DARK_PRO,
-        || t!("settings-theme-name-one-dark-pro"),
-    ),
     BuiltIn::new("veil-night", VEIL_NIGHT_TOKENS, None, &VEIL_NIGHT, || {
         t!("settings-theme-name-veil-night")
     }),

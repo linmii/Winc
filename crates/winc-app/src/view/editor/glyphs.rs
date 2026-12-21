@@ -305,6 +305,8 @@ pub(in crate::view) fn draw_glyph_run(
     let cell = app.metrics.cell;
     let controls = app.render_control_characters();
     let ligatures = app.config.editor_font_ligatures == Some(true);
+    let italic_comments = app.italic_comments();
+    let italic_keywords = app.config.editor_keyword_italic == Some(true);
     let start = range.start;
     let mut token = tokens.partition_point(|t| t.end <= start);
     let mut joined = start;
@@ -341,7 +343,9 @@ pub(in crate::view) fn draw_glyph_run(
 
         let current = tokens.get(token).filter(|t| t.start <= col);
         let kind = current.map_or(TokenKind::Text, |t| t.kind);
-        let font = (app.editor_token_font(kind), cell, width);
+        let mut font = token_font(kind, app.fonts.code, italic_comments);
+        font.italic |= italic_keywords && kind == TokenKind::Keyword;
+        let font = (font, cell, width);
         let (bracket_color, bracket_end) = bracket.at(col);
         let color = if dim {
             p.text_dim

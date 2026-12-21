@@ -1116,7 +1116,7 @@ fn draw_field(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect
             p.accent
         };
         frame.rect_clipped(rect.inset(-1.5, -1.5), RADIUS_ROW + 1.5, ring, clip);
-        frame.rect_clipped(rect, RADIUS_ROW, p.input_bg.unwrap_or(p.editor_bg), clip);
+        frame.rect_clipped(rect, RADIUS_ROW, p.editor_bg, clip);
 
         let focused = app.focus == Focus::Setting;
         let (setting, mut field) = app.settings.editing.take().expect("刚刚判断过在编辑");
