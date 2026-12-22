@@ -9,7 +9,7 @@ config-lsp-server-suggest = { $message }. Did you mean “{ $suggestion }”?
 config-lsp-server-unknown-key = Unknown server setting { $key }, ignored. The server’s own options belong in { $settings }
 config-lsp-server-unknown-key-section = Unknown server setting { $key }, ignored. The server’s own options belong in settings. Put it in { $path }
 config-project-read-failed = Couldn’t read ({ $error }); ignored
-config-project-unsupported-key = Project settings support only format, files, plugins.active, lsp.servers and lsp.select. Ignored { $key }
+config-project-unsupported-key = Project settings support only format, files, plugins.active, lsp.servers, lsp.select and window.color. Ignored { $key }
 
 ## 用户主题（themes/*.json）。
 
@@ -32,6 +32,7 @@ config-run-template-note = Each entry requires name and command; args, cwd, and 
 
 config-theme-invalid = { $name } must be auto, dark, or light; ignored
 config-app-icon-invalid = { $name } is not a known app icon and was ignored
+config-window-color-invalid = { $name } must be a #RRGGBB color and was ignored
 config-render-whitespace-invalid = { $name } must be none, boundary, selection, leading, trailing, or all; ignored
 config-bracket-guides-invalid = { $name } must be false, true, or "active"; ignored
 config-cursor-style-invalid = { $name } must be line, block, or underline; ignored
@@ -101,6 +102,7 @@ config-label-vim-yank-highlight = milliseconds a yank stays highlighted
 config-label-repository-scan-depth = repository scan depth
 config-label-max-tabs = tab limit
 config-label-ai-timeout = model response timeout in seconds
+config-label-lsp-initialize-timeout = language server initialization timeout in seconds
 config-label-lines = line count
 config-label-contrast = contrast
 
@@ -216,6 +218,7 @@ config-plugin-bad-nearest = { $key } looks for { $value }, which isn’t a singl
 config-plugin-permission-variable = { $key } uses { $value }, but a permission can only use { "${plugin:dir}" }
 config-plugin-plugin-dir-field = { $key } uses { "${plugin:dir}" }, which only "command", "args" and "cwd" can use
 config-plugin-lookup-env = { $key } sets { $value }, which changes how programs are found or loaded and needs the "process" permission
+config-plugin-reserved-env = { $key } sets { $value }, but names that start with "WINC_" are reserved for Winc
 config-plugin-direct-arguments = { $key } is { $value }, but with "shell": false it names only the program. Put the arguments in "args"
 config-plugin-uncovered-command = { $field }: Permission doesn’t cover { $command }
 config-plugin-save-conflict = { $key } can’t be used when "{ $other }" is { $value }
@@ -228,7 +231,9 @@ config-plugin-not-svg = { $key } must be an SVG file
 config-plugin-built-in-language = { $key } is { $value }, which is a built-in language. Add file types to it with "language" instead of "id"
 config-plugin-not-built-in-language = { $key } is { $value }, which isn’t a built-in language. "extends" takes the id of a built-in language
 config-plugin-bad-target = { $key } is { $value }, expected a command id, "snippet:<plugin id>.<name>" or "dialog:<plugin id>.<dialog id>"
+config-plugin-step-target = { $key } is { $value }, expected an editor command or "snippet:<plugin id>.<name>"
 config-plugin-unknown-command = { $key } is { $value }, which is neither a built-in command nor a command of this plugin
+config-plugin-unknown-install = { $key } is { $value }, which is not a command of this plugin
 config-plugin-unknown-dialog = { $key } is { $value }, which isn’t a dialog of this plugin
 config-plugin-shadows-builtin = { $key } is { $value }, which runs this plugin’s own command instead of the built-in command of the same name. Rename the plugin command to run the built-in
 config-plugin-dialog-target = { $key } is { $value }, but a dialog button can only run a command
@@ -276,6 +281,7 @@ config-language-suggest = Unknown language “{ $language }”. Did you mean “
 config-format-command-type = { $name } must be a command string or false
 config-run-required = { $name } must be a non-empty string without NUL characters
 config-run-string = { $name } must contain only strings without NUL characters
+config-debug-request = { $name } must be “launch” or “attach”
 config-run-entry = “{ $name }” · { $message }
 config-problems = Configuration problems ({ $count })
 config-open = Open

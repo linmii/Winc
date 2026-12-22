@@ -1082,7 +1082,7 @@ impl LargeText {
         };
         (
             byte.saturating_sub(p.start).min(p.bytes),
-            line.saturating_sub(p.source_line),
+            line.saturating_sub(p.source_line).min(p.newlines),
         )
     }
 

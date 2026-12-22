@@ -8,7 +8,7 @@ use winc_i18n::t;
 
 use super::input::context_menu::{MenuEntry, MenuTarget};
 use super::*;
-use crate::keymap;
+use winc_keymap as keymap;
 
 /// Merged, nonempty ranges processed by one plugin operation.
 const MAX_PLUGIN_SELECTIONS: usize = 256;
@@ -232,7 +232,7 @@ impl App {
         self.rhai_plugins.revision = revision;
         self.cancel_plugin();
         self.cancel_key_edit();
-        self.pending_chord = None;
+        self.input.pending_chord = None;
         keymap::install_from(&self.config);
         if self.picker_lists_commands() {
             self.palette_refresh();

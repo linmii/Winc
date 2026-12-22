@@ -494,29 +494,28 @@ checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
 
 [[package]]
 name = "const-random"
-version = "0.1.18"
+version = "0.1.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87e00182fe74b066627d63b85fd550ac2998d4b0bd86bfed477a0ae4c7c71359"
+checksum = "d38d4bb3e79c716fd0330d8da84171b0135e59e01076e99f22b75a64c56e952c"
 dependencies = [
  "const-random-macro",
 ]
 
 [[package]]
 name = "const-random-macro"
-version = "0.1.16"
+version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9d839f2a20b0aee515dc581a6172f2321f96cab76c1a38a4c584a194955390e"
+checksum = "d66bb491e9fc48cb3fed9d57df886880a751d540d645ebc86b6d9d35b8fa8457"
 dependencies = [
- "getrandom 0.2.17",
- "once_cell",
+ "getrandom 0.4.3",
  "tiny-keccak",
 ]
 
 [[package]]
 name = "constant_time_eq"
-version = "0.6.1"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9eb6feb175df65d0a3ccd3e73484e940d0ac664e8034f0519fd49a93db3071d9"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
 dependencies = [
  "rustversion",
 ]
@@ -578,15 +577,15 @@ dependencies = [
 
 [[package]]
 name = "cpui-icons"
-version = "0.3.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f63a7ea9b38a3a60225b4bcc35848dcb41e599135b6683959005cc82cd494d40"
+checksum = "077450077d95306270d620c01cbda3f695d392459968a235fb66c3803e193b8a"
 
 [[package]]
 name = "cpui-render"
-version = "0.3.0"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae113b77cb5fc3362934cfba3c0bc26cdc66d2728eab865e3d5599ede0fee1bc"
+checksum = "923e5953e7bfdd3f512db2dc91292524b912d2b0ef46626b7c46cf3378fd6d8b"
 dependencies = [
  "fontconfig",
  "harfrust",
@@ -611,8 +610,10 @@ dependencies = [
  "wayland-client",
  "web-sys",
  "web-time",
+ "windows",
  "windows-sys 0.59.0",
  "winit",
+ "x11rb",
  "yeslogic-fontconfig-sys",
  "zeno",
 ]
@@ -1199,6 +1200,12 @@ dependencies = [
  "smallvec",
  "yoke",
 ]
+
+[[package]]
+name = "hashbrown"
+version = "0.14.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
 
 [[package]]
 name = "hashbrown"
@@ -2650,9 +2657,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -3527,12 +3534,15 @@ dependencies = [
  "winc-editor",
  "winc-emoji",
  "winc-i18n",
+ "winc-keymap",
+ "winc-layout",
  "winc-lsp",
  "winc-plugin",
  "winc-preview",
  "winc-pty",
  "winc-search",
  "winc-syntax",
+ "winc-theme",
  "winc-typeset",
  "winc-version",
  "winc-vim",
@@ -3541,7 +3551,9 @@ dependencies = [
  "windows-sys 0.59.0",
  "winit",
  "x11-dl",
+ "x11rb",
  "zbus",
+ "zed-xim",
 ]
 
 [[package]]
@@ -3608,6 +3620,34 @@ dependencies = [
  "fluent-syntax",
  "sys-locale",
  "unic-langid",
+]
+
+[[package]]
+name = "winc-keymap"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+ "winc-config",
+ "winc-i18n",
+ "winc-plugin",
+ "winc-preview",
+ "winit",
+]
+
+[[package]]
+name = "winc-layout"
+version = "0.0.0"
+dependencies = [
+ "cpui-render",
+ "winc-config",
+ "winc-core",
+ "winc-i18n",
+ "winc-keymap",
+ "winc-lsp",
+ "winc-syntax",
+ "winc-theme",
+ "winc-version",
+ "winit",
 ]
 
 [[package]]
@@ -3698,6 +3738,19 @@ dependencies = [
  "regex-automata",
  "ropey",
  "winc-core",
+]
+
+[[package]]
+name = "winc-theme"
+version = "0.0.0"
+dependencies = [
+ "cpui-render",
+ "roxmltree",
+ "winc-backend",
+ "winc-config",
+ "winc-core",
+ "winc-i18n",
+ "winc-syntax",
 ]
 
 [[package]]
@@ -4141,6 +4194,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "163b33ed8786455e2fa5d72f554057ce3f3182425434f756cd39c99839d88e23"
 
 [[package]]
+name = "xim-ctext"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ac61a7062c40f3c37b6e82eeeef835d5cc7824b632a72784a89b3963c33284c"
+dependencies = [
+ "encoding_rs",
+]
+
+[[package]]
+name = "xim-parser"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5dcee45f89572d5a65180af3a84e7ddb24f5ea690a6d3aa9de231281544dd7b7"
+dependencies = [
+ "bitflags 2.13.2",
+]
+
+[[package]]
 name = "xkbcommon-dl"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4276,6 +4347,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "zed-xim"
+version = "0.4.0-zed"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c0b46ed118eba34d9ba53d94ddc0b665e0e06a2cf874cfa2dd5dec278148642"
+dependencies = [
+ "ahash",
+ "hashbrown 0.14.5",
+ "log",
+ "x11rb",
+ "xim-ctext",
+ "xim-parser",
+]
+
+[[package]]
 name = "zeno"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4379,9 +4464,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.8.0"
+version = "9.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "721c8158b9503b2660291ad3056a20f722deaeed21bb908a9a363d7e17b34f0e"
+checksum = "9fffaf455379727f22cc7e9c3cbb53957829e61d7d92d8462d626e7f9114d304"
 dependencies = [
  "constant_time_eq",
  "crc32fast",

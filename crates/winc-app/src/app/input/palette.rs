@@ -7,13 +7,13 @@
 use winc_i18n::t;
 
 use super::*;
-use crate::keymap::{self, Action};
+use winc_keymap::Action;
 
 /// 命令面板列出的命令列表。
 ///
 /// 内容是键位表中 `in_palette` 为真的动作，顺序与键位表一致；快捷键取自键位表。
 pub fn palette() -> std::sync::Arc<[Action]> {
-    keymap::commands()
+    winc_keymap::commands()
 }
 
 /// 按 `query` 搜索命令，返回 [`palette()`] 中的下标，匹配度高的在前。
@@ -135,12 +135,14 @@ impl App {
         self.sync_plugin_commands();
         self.finish_name_input();
         self.overlays.picker.places = None;
+        self.overlays.picker.log_choices = None;
         self.overlays.picker.branch_rows = None;
         self.overlays.picker.location_rows = None;
         self.overlays.picker.folders = false;
         self.overlays.picker.recent_files = false;
         self.overlays.picker.languages = false;
         self.overlays.picker.wsl_distros = false;
+        self.overlays.picker.tab_windows = None;
         self.overlays.picker.snippets = false;
         self.overlays.picker.python = None;
         self.overlays.picker.notices = false;
@@ -365,9 +367,9 @@ impl App {
     }
 
     /// 返回命令面板第 `hit` 项对应的快捷键设置行（内置命令、插件命令、插件对话框）。
-    pub(crate) fn palette_shortcut_row(&self, hit: usize) -> Option<crate::keymap::RowId> {
+    pub(crate) fn palette_shortcut_row(&self, hit: usize) -> Option<winc_keymap::RowId> {
         if let Some(&action) = palette().get(hit) {
-            return Some(crate::keymap::RowId::Action(action));
+            return Some(winc_keymap::RowId::Action(action));
         }
         let target_id = hit.checked_sub(palette().len()).and_then(|offset| {
             let commands = self.plugin_commands();
@@ -384,7 +386,7 @@ impl App {
             .rows
             .iter()
             .position(|row| row.target.as_deref() == Some(target_id))?;
-        Some(crate::keymap::RowId::Plugin(index))
+        Some(winc_keymap::RowId::Plugin(index))
     }
 
     /// 关闭命令面板，打开「快捷键」设置页并直接开始编辑 `hit` 对应命令的快捷键。
