@@ -9,7 +9,7 @@ config-lsp-server-suggest = { $message }。是否應為「{ $suggestion }」？
 config-lsp-server-unknown-key = 無法識別 { $key }，已忽略。伺服器自己的選項應寫在 { $settings } 中
 config-lsp-server-unknown-key-section = 無法識別 { $key }，已忽略。伺服器自己的選項應寫在 settings 中，請寫在 { $path } 中
 config-project-read-failed = 無法讀取（{ $error }），已忽略
-config-project-unsupported-key = 專案設定僅支援 format、files、plugins.active、lsp.servers 和 lsp.select，已忽略 { $key }
+config-project-unsupported-key = 專案設定僅支援 format、files、plugins.active、lsp.servers、lsp.select 和 window.color，已忽略 { $key }
 
 ## 使用者主題（themes/*.json）。
 
@@ -32,6 +32,7 @@ config-run-template-note = 每項需要 name 和 command；args、cwd、env 為�
 
 config-theme-invalid = { $name } 的值只能是 auto、dark 或 light，已忽略
 config-app-icon-invalid = { $name } 不是已有的應用程式圖示，已忽略
+config-window-color-invalid = { $name } 的值只能是 #RRGGBB 形式的顏色，已忽略
 config-render-whitespace-invalid = { $name } 的值只能是 none、boundary、selection、leading、trailing 或 all，已忽略
 config-bracket-guides-invalid = { $name } 的值只能是 false、true 或 "active"，已忽略
 config-cursor-style-invalid = { $name } 的值只能是 line、block 或 underline，已忽略
@@ -101,6 +102,7 @@ config-label-vim-yank-highlight = 複製後高亮的毫秒數
 config-label-repository-scan-depth = 倉庫掃描深度
 config-label-max-tabs = 分頁數量上限
 config-label-ai-timeout = 等待模型回應的秒數
+config-label-lsp-initialize-timeout = 語言伺服器初始化逾時的秒數
 config-label-lines = 行數
 config-label-contrast = 對比度
 
@@ -216,6 +218,7 @@ config-plugin-bad-nearest = { $key }查詢的 { $value } 不是單個檔案或�
 config-plugin-permission-variable = { $key }引用了 { $value }，許可權中只能引用 { "${plugin:dir}" }
 config-plugin-plugin-dir-field = { $key }引用了 { "${plugin:dir}" }，只有「command」「args」和「cwd」可以引用它
 config-plugin-lookup-env = { $key }設定的 { $value } 會改變程式的查詢或載入方式，需要 "process" 許可權
+config-plugin-reserved-env = { $key }設定的 { $value } 以 "WINC_" 開頭，該前綴由 Winc 保留
 config-plugin-direct-arguments = { $key }的值 { $value } 帶有引數，"shell": false 時只寫程式，引數請寫在「args」中
 config-plugin-uncovered-command = { $field }：許可權未覆蓋 { $command }
 config-plugin-save-conflict = 「{ $other }」為 { $value } 時不能使用{ $key }
@@ -228,7 +231,9 @@ config-plugin-not-svg = { $key }須為 SVG 檔案
 config-plugin-built-in-language = { $key }的值 { $value } 是內建語言，為內建語言新增檔案型別請用「language」而不是「id」
 config-plugin-not-built-in-language = { $key }的值 { $value } 不是內建語言，「extends」只能填寫內建語言的標識
 config-plugin-bad-target = { $key }的值 { $value } 無效，須為命令標識、"snippet:<外掛標識>.<名稱>" 或 "dialog:<外掛標識>.<對話方塊標識>"
+config-plugin-step-target = { $key }的值 { $value } 無效，須為編輯器命令或 "snippet:<外掛標識>.<名稱>"
 config-plugin-unknown-command = { $key }的值 { $value } 既不是內建命令，也不是此外掛的命令
+config-plugin-unknown-install = { $key }的值 { $value } 不是此外掛的命令
 config-plugin-unknown-dialog = { $key }的值 { $value } 不是此外掛的對話方塊
 config-plugin-shadows-builtin = { $key }的值 { $value } 執行的是此外掛的同名命令，而不是內建命令。要執行內建命令，請給此外掛的命令改名
 config-plugin-dialog-target = { $key }的值 { $value } 無效，對話方塊中的按鈕只能執行命令
@@ -276,6 +281,7 @@ config-language-suggest = 無法識別語言「{ $language }」，是否應為�
 config-format-command-type = { $name } 應為命令字串或 false
 config-run-required = { $name } 應為非空字串，且不能包含空字元
 config-run-string = { $name } 中只能使用不含空字元的字串
+config-debug-request = { $name } 必須是「launch」或「attach」
 config-run-entry = 「{ $name }」· { $message }
 config-problems = 發現 { $count } 處設定問題
 config-open = 開啟
