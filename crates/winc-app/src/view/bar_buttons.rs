@@ -170,13 +170,9 @@ fn draw(
     let pressed = hovered && app.bar_button_pressed(id);
     draw_button(frame, p, rect, clip, hovered, pressed);
     let clip = rect.intersect(clip);
-    // 命令正在后台运行时显示转动的圆弧，悬停时显示停止图标，点击即停止。
+    // 后台服务可能长期运行，直接显示停止图标，避免空闲时为动画持续重绘。
     if app.plugin_button_running(bar, content.index) {
-        if hovered {
-            icons::stop(frame, center(rect), p.error, clip);
-        } else {
-            icons::spinner(frame, center(rect), 5.0, icons::spin_turn(), p.text, clip);
-        }
+        icons::stop(frame, center(rect), p.error, clip);
     } else if let Some(icon) = content.builtin {
         let color = if hovered { p.text } else { p.text_muted };
         icons::stroke(frame, icon, center(rect), color, clip);
